@@ -1,0 +1,95 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8788
+  },
+  "llm": {
+    "base_url": "https://api.deepseek.com",
+    "api_key": "sk-REPLACE_ME",
+    "model": "deepseek-v4-flash",
+    "timeout_seconds": 120,
+    "max_summarize_per_refresh": 36,
+    "batch_size": 6,
+    "temperature": 0.3
+  },
+  "local_llm": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "ollama",
+    "model": "qwen2.5:7b-instruct",
+    "timeout_seconds": 180,
+    "temperature": 0.1,
+    "max_tokens": 2048
+  },
+  "embedding": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key": "ollama",
+    "model": "bge-m3",
+    "timeout_seconds": 60
+  },
+  "budget": {
+    "cloud_enabled": false,
+    "daily_prompt_tokens": 300000,
+    "daily_completion_tokens": 100000,
+    "on_exhausted": "local"
+  },
+  "task_models": {
+    "extract": "local",
+    "summarize": "local",
+    "extract_claims": "local",
+    "profile": "local",
+    "plan_queries": "local",
+    "synthesize": "local",
+    "chat": "local",
+    "detail": "local",
+    "digest": "local"
+  },
+  "crawler": {
+    "threads": 8,
+    "timeout_seconds": 20,
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) QianQie/1.0 (personal tech news reader)",
+    "auto_refresh_minutes": 60,
+    "max_items_per_feed": 25,
+    "initial_refresh_on_empty_db": true
+  },
+  "digest": {
+    "auto_daily": true,
+    "auto_hour": 22
+  },
+  "push": {
+    "enabled": false,
+    "webhook_url": "",
+    "sign_secret": "",
+    "min_new_findings": 1,
+    "max_per_day": 20,
+    "timeout_seconds": 12
+  },
+  "browser": {
+    "login_profile": false,
+    "douyin_login": false
+  },
+  "search": {
+    "browser_engine": "sogou",
+    "browser_fallback": "so",
+    "max_results_per_query": 10,
+    "min_interval_ms": 1200
+  },
+  "research": {
+    "max_queries_per_run": 8,
+    "max_pages_per_run": 8,
+    "max_claims_per_story": 5,
+    "min_independent_domains": 2
+  },
+  "video": {
+    "enabled": true,
+    "base_slots": 4,
+    "max_slots": 5,
+    "min_weight": 1.5,
+    "max_age_days": 365,
+    "cache_hours": 12,
+    "comments": true,
+    "comment_limit": 20,
+    "douyin_ai_text": true
+  }
+}

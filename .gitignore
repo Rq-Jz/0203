@@ -1,0 +1,52 @@
+# ---- 构建产物 ----
+/bin/
+/build/
+*.o
+*.obj
+*.d
+*.exe
+*.pdb
+
+# ---- 本地运行数据（不要提交） ----
+/data/*.json
+!/data/config.example.json
+!/data/sources.json
+/data/*.db
+/data/*.db-wal
+/data/*.db-shm
+/data/*.db-journal
+/data/*.log
+/data/backups/
+/data/research/
+/data/edge-app/
+/data/browser-profile/
+
+# ---- 第三方依赖的安装产物 ----
+node_modules/
+/tools/browser/build/
+/tools/research/build/
+
+# ---- 归档与临时文件 ----
+/归档/
+/qq_done.json
+/report*.md
+*.tmp
+*.bak
+*.db-journal
+
+# ---- 凭据与证书 ----
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ---- 编辑器 / 本地助手 ----
+/.claude/
+.vscode/
+.idea/
+*.swp

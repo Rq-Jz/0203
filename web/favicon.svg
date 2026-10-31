@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" fill="#F4F4F2"/>
+  <path d="M8 8h48v32L40 56H8z" fill="#FFFA00"/>
+  <text x="30" y="44" text-anchor="middle" fill="#161616"
+        font-family="'Noto Sans SC','Microsoft YaHei',sans-serif"
+        font-size="34" font-weight="800">潜</text>
+</svg>

@@ -1,0 +1,17 @@
+{
+  "name": "qianqie-browser",
+  "version": "1.0.0",
+  "description": "QianQie browser worker: read and render public pages with the system Edge",
+  "private": true,
+  "scripts": {
+    "test": "node --check browser_fetch.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "Apache-2.0",
+  "type": "commonjs",
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "playwright-core": "^1.64.1"
+  }
+}

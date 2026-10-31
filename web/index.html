@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-ef-accent="yellow" data-ef-paper="neutral" data-ef-cut="standard" data-ef-ground="contours" data-ef-density="standard" data-ef-motion="calm">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+<title>潜窃 · 自主研究台</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<script>
+try {
+  var savedTheme = localStorage.getItem('qianqie.theme');
+  if (savedTheme === 'dark' || savedTheme === 'light') document.documentElement.dataset.theme = savedTheme;
+} catch (e) {}
+</script>
+<link rel="stylesheet" href="style.css?v=15">
+</head>
+<body class="ef">
+
+<a class="skip-link" href="#story">跳到研究叙事</a>
+
+<svg class="svg-defs" aria-hidden="true" focusable="false">
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-external" viewBox="0 0 16 16"><path d="M6 3h7v7M13 3 6.5 9.5M11 9v4H3V5h4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path d="m5 6 3 3 3-3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 7a5 5 0 1 0-.6 3.3M13 3v4H9"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 11h8l-1-1.6V7a3 3 0 0 0-6 0v2.4L4 11ZM6.6 13.2a1.5 1.5 0 0 0 2.8 0"/></symbol>
+  <symbol id="i-user" viewBox="0 0 16 16"><path d="M8 8a2.6 2.6 0 1 0 0-5.2A2.6 2.6 0 0 0 8 8Zm-4.8 4.4c.5-2 2.4-3.2 4.8-3.2s4.3 1.2 4.8 3.2"/></symbol>
+</svg>
+
+<div id="app">
+
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <!-- ============================== 系统栏 ============================== -->
+  <header id="systemBar">
+    <div class="brand">
+      <span class="brand-seal" aria-hidden="true">潜</span>
+      <span class="brand-copy">
+        <span class="brand-name">潜窃</span>
+        <span class="brand-sub">QIANQIE / RESEARCH CONSOLE</span>
+      </span>
+    </div>
+
+    <div class="sys-readouts">
+      <div class="sys-item">
+        <span class="ef-eyebrow">Link</span>
+        <span id="systemLink" class="sys-value">连接中</span>
+      </div>
+      <div class="sys-item sys-model">
+        <span class="ef-eyebrow">Model</span>
+        <span id="systemModel" class="sys-value">—</span>
+      </div>
+      <div class="sys-item sys-time">
+        <span class="ef-eyebrow">Time</span>
+        <span id="systemClock" class="sys-value num">—</span>
+      </div>
+      <button type="button" class="push-toggle" id="pushToggle" aria-label="设置手机简讯" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
+        <span class="push-label">简讯</span>
+        <i class="push-dot" id="pushDot" aria-hidden="true" hidden></i>
+      </button>
+      <button type="button" class="push-toggle" id="browserToggle" aria-label="设置视频登录态" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg>
+        <span class="push-label">登录态</span>
+        <i class="push-dot" id="browserDot" aria-hidden="true" hidden></i>
+      </button>
+      <button type="button" class="theme-toggle" id="themeToggle" aria-label="DARK，切换到深色主题" title="切换到深色主题">
+        <span class="theme-label">DARK</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- ============================== 左栏：方向 ============================== -->
+  <aside id="rail" aria-label="研究方向">
+    <div class="rail-head">
+      <div class="rail-title">
+        <span class="ef-eyebrow">// Directions</span>
+        <b class="num" id="directionCount">0</b>
+      </div>
+
+      <div class="rail-stats">
+        <div class="rail-stat">
+          <b class="num" id="railClueCount">0</b>
+          <span>线索 / CLUES</span>
+        </div>
+        <div class="rail-stat">
+          <b class="num" id="railDueCount">0</b>
+          <span>待探索 / DUE</span>
+        </div>
+        <div class="rail-stat">
+          <b class="num" id="railRunCount">0</b>
+          <span>轮次 / RUNS</span>
+        </div>
+      </div>
+
+      <button type="button" class="ef-btn new-direction" id="newDirectionBtn">
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+        <span>新方向</span>
+      </button>
+    </div>
+
+    <div class="rail-label">
+      <span>方向</span>
+      <span>线索 │ 轮次 │ 最近</span>
+    </div>
+    <nav id="directionList" class="direction-list" aria-label="方向列表"></nav>
+
+    <div class="rail-foot">
+      <div class="conn" id="connState">
+        <span class="conn-square" aria-hidden="true"></span>
+        <span id="connText">正在连接本地服务</span>
+      </div>
+      <p class="rail-note">本地信息源优先。低置信度时才升级云端。</p>
+    </div>
+  </aside>
+
+  <!-- ============================== 主区：研究 ============================== -->
+  <main id="stage">
+    <header id="stageHead">
+      <div class="head-eyebrow">
+        <span class="ef-eyebrow">// Direction</span>
+        <span class="ef-tag" id="directionNo">No.---</span>
+        <span class="ef-state" id="directionState" hidden></span>
+      </div>
+
+      <div class="head-main">
+        <div class="head-copy">
+          <h1 id="directionTitle">尚未选择方向</h1>
+          <p id="directionIntent" class="direction-intent"></p>
+          <div class="ef-tri head-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+        </div>
+        <div class="head-actions">
+          <label class="select-wrap" id="runSelectWrap" hidden>
+            <span class="sr-only">选择探索轮次</span>
+            <select id="runSelect"></select>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg>
+          </label>
+          <button type="button" class="ef-btn go" id="exploreBtn" data-label="探索一次" aria-label="探索一次" disabled>
+            <span id="exploreLabel">探索一次</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="runStrip" class="run-strip" hidden>
+        <div id="runMeta" class="run-meta"></div>
+      </div>
+    </header>
+
+    <div id="taskStrip" class="task-strip" hidden>
+      <div class="task-progress" id="taskProgress" aria-hidden="true"><i></i></div>
+      <div class="task-line">
+        <span class="ef-eyebrow">// Running</span>
+        <span id="taskText" class="task-text">正在探索</span>
+        <span id="taskStep" class="ef-field task-step">LOG 00</span>
+        <button type="button" class="task-toggle" id="taskToggle" aria-expanded="false">过程</button>
+      </div>
+      <span id="runAnnounce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
+      <div id="taskLog" class="task-log" hidden></div>
+    </div>
+
+    <section id="story" aria-label="研究叙事与线索" tabindex="-1">
+      <div id="storyInner">
+
+        <div id="stageLoading" class="loading-state" role="status">
+          <div class="ef-progress is-unknown" aria-hidden="true"><i></i></div>
+          <span class="ef-eyebrow">// Reading</span>
+          <span>正在读取方向记录…</span>
+        </div>
+
+        <div id="stageEmpty" class="empty-state" hidden>
+          <span class="ef-eyebrow">// No Records</span>
+          <h2 id="emptyTitle">还没有研究记录</h2>
+          <p id="emptyText">先建立一个方向，潜窃会从最近的本地信息源开始读。</p>
+        </div>
+
+        <div id="storyContent" hidden>
+          <div class="angle-row">
+            <div class="angle-meta">
+              <span class="ef-eyebrow">// Current Run</span>
+              <span id="runState" class="ef-state is-alert" hidden></span>
+            </div>
+            <h2 id="angle" class="angle"></h2>
+            <p id="planReason" class="plan-reason"></p>
+          </div>
+
+          <div class="narrative-head">
+            <span class="ef-eyebrow">// Narrative</span>
+            <span class="narrative-rule" aria-hidden="true"></span>
+          </div>
+          <div id="narrative" class="narrative" aria-live="polite"></div>
+
+          <section id="gapsSection" class="section-block" hidden>
+            <div class="section-head">
+              <div class="section-copy">
+                <span class="ef-eyebrow">// Gaps</span>
+                <h3>没查到什么</h3>
+                <p class="section-note">事实底稿里缺的锚点。缺就写缺，不用猜测填满。</p>
+              </div>
+              <div class="section-tail">
+                <span class="ef-field finding-total"><b id="gapCount" class="num">0</b> 条</span>
+              </div>
+            </div>
+            <ul id="gapList" class="gap-list"></ul>
+          </section>
+
+          <section id="relationsSection" class="section-block">
+            <div class="section-head">
+              <div class="section-copy">
+                <span class="ef-eyebrow">// Relations</span>
+                <h3>关系脉络</h3>
+                <p class="section-note">同一轮里能对上号的线索会被串起来；点开看依据。</p>
+              </div>
+              <div class="section-tail">
+                <span class="section-count num" id="relationCount">0</span>
+              </div>
+            </div>
+            <div id="relationList" class="relation-list"></div>
+          </section>
+
+          <section id="findingsSection" class="section-block">
+            <div class="section-head">
+              <div class="section-copy">
+                <span class="ef-eyebrow">// Findings</span>
+                <h3>线索簿</h3>
+                <p class="section-note">每条都带着原文依据。点开，右侧展开证据与追问。</p>
+              </div>
+              <div class="section-tail">
+                <span class="ef-field finding-total"><b id="findingCount" class="num">0</b> 条</span>
+                <div class="scope-switch" role="group" aria-label="线索范围">
+                  <button type="button" class="scope-btn active" data-scope="run" aria-pressed="true">本轮</button>
+                  <button type="button" class="scope-btn" data-scope="all" aria-pressed="false">全部</button>
+                </div>
+              </div>
+            </div>
+            <div id="layerSummary" class="layer-summary" hidden></div>
+            <div id="findingList" class="finding-list"></div>
+          </section>
+
+          <section id="leadsSection" class="section-block" hidden>
+            <div class="section-head">
+              <div class="section-copy">
+                <span class="ef-eyebrow">// Leads</span>
+                <h3>未核验摘要</h3>
+                <p class="section-note">读到了，但没抽出可核验事实的页面。它们只是线索，不是结论。</p>
+              </div>
+              <div class="section-tail">
+                <span class="ef-field finding-total"><b id="leadCount" class="num">0</b> 条</span>
+              </div>
+            </div>
+            <div id="leadList" class="lead-list"></div>
+          </section>
+        </div>
+
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================== 右栏：证据 ============================== -->
+  <aside id="evidence" aria-label="线索证据" tabindex="-1">
+    <div class="evidence-head">
+      <div class="evidence-title">
+        <span class="ef-eyebrow">// Evidence</span>
+        <span class="evidence-kicker">证据台</span>
+      </div>
+      <button type="button" class="icon-btn cut evidence-close" id="evidenceClose" aria-label="关闭证据台">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+
+    <div id="evidenceScroll" class="evidence-scroll">
+      <div id="evidenceBody" class="evidence-body">
+        <div class="evidence-empty">
+          <span class="ef-eyebrow">// Standby</span>
+          <p>选中一条线索，查看它的原文依据、关系时间链和潜窃当时的判断过程。</p>
+        </div>
+      </div>
+    </div>
+
+    <form id="askForm" class="ask" autocomplete="off">
+      <div class="ask-head">
+        <span class="ask-title">追问</span>
+        <span class="ask-note" id="askNote">默认匿名 / 自动判断是否查新</span>
+        <button type="button" class="ask-toggle" id="askToggle" aria-expanded="false" hidden>记录</button>
+      </div>
+      <div class="ask-mode" role="group" aria-label="追问方式">
+        <div class="ask-mode-set" role="group" aria-label="回答方式">
+          <button type="button" class="ask-mode-btn is-on" data-ask-mode="auto" aria-pressed="true">智能</button>
+          <button type="button" class="ask-mode-btn" data-ask-mode="evidence" aria-pressed="false">只查证据</button>
+          <button type="button" class="ask-mode-btn" data-ask-mode="research" aria-pressed="false">必须查新</button>
+        </div>
+        <label class="ask-login" id="askLoginWrap">
+          <input type="checkbox" id="askLogin">
+          <span>允许视频登录态</span>
+        </label>
+      </div>
+      <div id="askLog" class="ask-log" aria-live="polite"></div>
+      <label class="sr-only" for="askInput">追问这条线索</label>
+      <div class="ask-box">
+        <input id="askInput" type="text" maxlength="2000" placeholder="追问：依据是什么？有没有新消息？" disabled>
+        <button type="button" class="ask-stop" id="askStop" hidden>停止</button>
+        <button type="submit" class="ef-btn go small ask-send" id="askSend" data-label="追问" aria-label="追问" disabled>追问</button>
+      </div>
+    </form>
+  </aside>
+
+  <!-- ============================== 底部命令栏 ============================== -->
+  <footer id="commandBar">
+    <div class="command-label">
+      <span class="ef-eyebrow">// New Direction</span>
+      <span>新建方向</span>
+    </div>
+    <form id="commandForm" class="command-form" autocomplete="off">
+      <span class="command-caret" aria-hidden="true">›</span>
+      <label class="sr-only" for="commandInput">定义一个新的研究方向</label>
+      <input id="commandInput" type="text" maxlength="120"
+             placeholder="定义一个长期方向：游戏、AI 工具、芯片供应链……">
+      <span class="command-mode" aria-hidden="true">NEW</span>
+      <button type="submit" class="ef-btn on-dark command-submit" id="commandSubmit">建立并探索</button>
+    </form>
+    <div class="command-hint">
+      <span class="command-kbd"><kbd>Ctrl</kbd><kbd>K</kbd> 聚焦</span>
+      <span id="commandStatus" class="command-status">本地优先</span>
+    </div>
+  </footer>
+
+  <div id="drawerScrim" class="drawer-scrim" hidden></div>
+</div>
+
+<div id="toastRoot" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+
+<!-- 方向设置 -->
+<dialog id="directionDialog" class="modal" aria-labelledby="dialogTitle">
+  <form id="directionForm" method="dialog" autocomplete="off">
+    <div class="modal-head">
+      <div class="modal-title">
+        <span class="ef-eyebrow">// Direction</span>
+        <h2 id="dialogTitle">新方向</h2>
+      </div>
+      <button type="button" class="icon-btn cut" data-close-dialog aria-label="关闭">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label for="dName">方向名称</label>
+        <input id="dName" name="name" type="text" maxlength="120" required placeholder="例如：游戏">
+      </div>
+      <div class="field">
+        <label for="dIntent">关注意图 <span>可选</span></label>
+        <textarea id="dIntent" name="intent" rows="3" maxlength="600"
+                  placeholder="例如：关注新作发布、公司动态、技术变化和玩家社区争议。"></textarea>
+      </div>
+      <div class="field field-inline">
+        <label for="dCadence">自动检查频率</label>
+        <div class="cadence-wrap">
+          <input id="dCadence" name="cadence" type="number" min="1" max="720" step="1" value="24">
+          <span>小时一次</span>
+        </div>
+      </div>
+      <div class="field field-inline">
+        <label>检索深度</label>
+        <div class="depth-switch" role="group" aria-label="检索深度">
+          <button type="button" class="depth-btn" data-depth="standard" aria-pressed="false">标准</button>
+          <button type="button" class="depth-btn active" data-depth="deep" aria-pressed="true">深度</button>
+        </div>
+      </div>
+      <p class="field-note" id="depthHint">深度会扩大查询、页面和视频配额，并把优先播主的内容排在前面；一轮约四到八分钟。</p>
+      <label class="check-row" id="enabledRow" hidden>
+        <input type="checkbox" id="dEnabled" checked>
+        <span>启用后台自动探索</span>
+      </label>
+      <div class="field creator-field">
+        <label>优先播主 <span>可选</span></label>
+        <div class="creator-add">
+          <select id="dCreatorPlatform" aria-label="播主平台">
+            <option value="bilibili">B站</option>
+            <option value="douyin">抖音</option>
+          </select>
+          <input id="dCreatorInput" type="text" maxlength="300"
+                 placeholder="昵称、UID 或主页链接" aria-label="播主昵称、UID 或主页链接">
+          <button type="button" class="ef-btn" id="addCreatorBtn">添加</button>
+        </div>
+        <p class="field-note">B站会列出该 UP 主最近的视频；抖音只能按作者名检索，不保证完整。优先只影响读取顺序，播主的说法仍按视频材料核验。</p>
+        <div id="creatorList" class="creator-list"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="ef-btn danger" id="deleteDirectionBtn" hidden>删除方向</button>
+      <span class="modal-spacer"></span>
+      <button type="button" class="ef-btn" data-close-dialog>取消</button>
+      <button type="submit" class="ef-btn go" id="saveDirectionBtn" data-label="保存" aria-label="保存">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 手机简讯 -->
+<dialog id="pushDialog" class="modal" aria-labelledby="pushDialogTitle">
+  <form id="pushForm" method="dialog" autocomplete="off">
+    <div class="modal-head">
+      <div class="modal-title">
+        <span class="ef-eyebrow">// Briefing</span>
+        <h2 id="pushDialogTitle">手机简讯</h2>
+      </div>
+      <button type="button" class="icon-btn cut" data-close-dialog aria-label="关闭">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p class="push-intro">每轮方向探索新增线索达到阈值，就把这一轮的摘要发到飞书群。完整叙事、原文和证据仍留在研究台。</p>
+
+      <label class="check-row" id="pushEnabledRow">
+        <input type="checkbox" id="pushEnabled">
+        <span>启用探索简讯</span>
+      </label>
+
+      <div class="field">
+        <label for="pushWebhook">飞书机器人 Webhook</label>
+        <input id="pushWebhook" type="url" inputmode="url" spellcheck="false"
+               placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…"
+               aria-describedby="pushWebhookHint">
+        <p class="push-hint" id="pushWebhookHint">还没有配置 Webhook。</p>
+      </div>
+
+      <div class="field">
+        <label for="pushSecret">加签密钥 <span>可选</span></label>
+        <input id="pushSecret" type="password" spellcheck="false" autocomplete="new-password"
+               placeholder="留空表示不修改"
+               aria-describedby="pushSecretHint">
+        <p class="push-hint" id="pushSecretHint">没有加签密钥。</p>
+        <button type="button" class="push-text-btn" id="clearPushSecretBtn" hidden>清除已保存的加签密钥</button>
+      </div>
+
+      <div class="push-grid">
+        <div class="field">
+          <label for="pushMin">最少新线索</label>
+          <input id="pushMin" type="number" min="0" max="50" step="1" value="1"
+                 aria-describedby="pushMinHint">
+          <p class="push-hint" id="pushMinHint">达到几条才推送；0 = 每轮都推。</p>
+        </div>
+        <div class="field">
+          <label for="pushMax">每天上限</label>
+          <input id="pushMax" type="number" min="0" max="200" step="1" value="20"
+                 aria-describedby="pushMaxHint">
+          <p class="push-hint" id="pushMaxHint">最多几轮；0 = 不限制。</p>
+        </div>
+      </div>
+
+      <div class="push-state" id="pushState" aria-live="polite">
+        <div class="push-state-row"><span>投递</span><b id="pushStateDelivery">读取中</b></div>
+        <div class="push-state-row"><span>上次</span><b id="pushStateLast">—</b></div>
+        <div class="push-state-row" id="pushStateQueueRow" hidden><span>队列</span><b id="pushStateQueue">—</b></div>
+      </div>
+      <p class="push-error" id="pushStateError" role="status" hidden></p>
+
+      <p class="push-help">在飞书群里添加「自定义机器人」，复制 Webhook 填到这里。安全设置选「签名校验」时，把密钥一并填入；选「关键词」时，关键词设为「潜窃」。</p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="ef-btn" id="pushTestBtn">测试推送</button>
+      <span class="modal-spacer"></span>
+      <button type="button" class="ef-btn" data-close-dialog>取消</button>
+      <button type="submit" class="ef-btn go" id="savePushBtn" data-label="保存">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 视频登录态 -->
+<dialog id="browserDialog" class="modal" aria-labelledby="browserDialogTitle">
+  <form id="browserForm" method="dialog" autocomplete="off">
+    <div class="modal-head">
+      <div class="modal-title">
+        <span class="ef-eyebrow">// Accounts</span>
+        <h2 id="browserDialogTitle">视频登录态</h2>
+      </div>
+      <button type="button" class="icon-btn cut" data-close-dialog aria-label="关闭">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p class="push-intro">登录信息只留在本机的独立浏览器配置里，用来读 B站字幕；搜索和普通网页始终匿名。</p>
+
+      <label class="check-row">
+        <input type="checkbox" id="browserLogin">
+        <span>B站字幕使用登录信息</span>
+      </label>
+      <p class="push-hint">只在匿名接口明确要求登录时，才打开视频页读取字幕。</p>
+
+      <label class="check-row">
+        <input type="checkbox" id="browserDouyin">
+        <span>抖音视频页也使用登录信息</span>
+      </label>
+      <p class="push-hint">抖音公开页匿名通常能读；打开后账号暴露面更大，默认关闭。</p>
+
+      <div class="push-state" id="browserState" aria-live="polite">
+        <div class="push-state-row"><span>模式</span><b id="browserStateMode">读取中</b></div>
+        <div class="push-state-row"><span>登录信息</span><b id="browserStateProfile">读取中</b></div>
+      </div>
+      <p class="push-error" id="browserStateError" role="status" hidden></p>
+
+      <p class="push-help">打开登录窗口后登录 B站/抖音，登录完成请关闭窗口，再回来保存。登录态浏览器闲置一分钟会自动关闭；清除会删掉本地登录信息。</p>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="ef-btn" id="browserLoginBtn">打开登录窗口</button>
+      <button type="button" class="ef-btn danger" id="browserClearBtn">清除登录信息</button>
+      <span class="modal-spacer"></span>
+      <button type="button" class="ef-btn" data-close-dialog>取消</button>
+      <button type="submit" class="ef-btn go" id="saveBrowserBtn" data-label="保存">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 删除确认 -->
+<dialog id="confirmDialog" class="modal modal-small" aria-labelledby="confirmDialogTitle">
+  <form method="dialog">
+    <div class="modal-head">
+      <div class="modal-title">
+        <span class="ef-eyebrow">// Confirm</span>
+        <h2 id="confirmDialogTitle">删除这个方向？</h2>
+      </div>
+    </div>
+    <div class="modal-body">
+      <p class="modal-copy" id="confirmCopy">这个方向下的线索、关系和追问记录都会一起删除，无法恢复。</p>
+    </div>
+    <div class="modal-foot">
+      <span class="modal-spacer"></span>
+      <button type="button" class="ef-btn" data-close-dialog>取消</button>
+      <button type="button" class="ef-btn danger solid" id="confirmDeleteBtn">删除</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js?v=15"></script>
+</body>
+</html>
