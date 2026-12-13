@@ -24,7 +24,7 @@
 ## 功能
 
 - **长期方向**：每个方向有自己的关注意图、检查频率、优先播主和检索深度（标准 / 深度）。
-- **自主探索**：本地事件聚类选题 → 生成中英文查询 → 读网页/视频 → 相关性过滤 → 抽事实 → 交叉核对 → 找关系 → 写带 `[F编号]` 的叙事。
+- **自主探索**：本地事件聚类选题 → 生成中英文查询 → 读网页/视频 → 相关性、时效与内容质量门控（`content_filter`） → 抽事实 → 交叉核对 → 找关系 → 写带 `[F编号]` 的叙事。
 - **证据台**：原文引文、来源分级、时间链、关系、计算轨迹、追问记录。
 - **流程视图**：把一轮探索画成可拖动、可缩放的路径图；点开节点看二级动作、查询、来源和轨迹。编排模式可以改位置、名称、注记、连线和移除项；这些改动目前只存在本机浏览器，不改变运行时检索策略。
 - **视频来源**：B站与抖音作为正式材料参与检索；读取标题、简介、作者、播放/点赞/评论、平台文稿或字幕（有公开字幕时）。不下载视频或音频，不做本地语音识别。
@@ -33,23 +33,27 @@
 - **关系脉络**：同事件、后续进展、因果、说法冲突、同实体、来源引用；置信度只作排序参考。
 - **手机简讯**：通过飞书群机器人推送每轮探索摘要；Webhook 只写不读，设置接口只接受本机回环地址。
 - **本地优先**：Ollama 承担选题、抽取、关系初判、叙事；DeepSeek 只在追问回答和本地校验不通过时升级调用，带每日 token 上限。
+- **本地搜索与抓取基础设施（可选）**：`infra/` 提供 Docker Compose 拉起本机回环版 SearXNG、RSSHub 与 Crawl4AI；开启后优先用于搜索与正文提取，不可用时自动回退本机 Edge/Playwright。
 
 ## 大致架构
 
 ```text
-web/ (原生 HTML/CSS/JS)
+web/ (原生 HTML/CSS/JS：研究台 index.html、流程视图 flow.html、移动端 m.html)
         │  HTTP + SSE
         ▼
-src/server.cpp  ──────────────  SQLite (data/qianqie.db)
-        │                        方向 / 轮次 / 线索 / 关系 / 证据 / 追问
-        ├── src/research.cpp     检索、抽取、核对、叙事
-        ├── src/video_source.cpp B站 / 抖音解析、评论分类、信任档
-        ├── src/source_policy.cpp 来源分级与查询构造
-        ├── src/model_router.cpp 本地 / 云端任务路由与额度
-        └── src/notify.cpp       飞书推送
+src/server.cpp (+ request_policy.h 本机回环写校验) ── SQLite (data/qianqie.db)
+        │                                             方向 / 轮次 / 线索 / 关系 / 证据 / 追问
+        ├── src/direction.cpp / research.cpp          方向调度、检索、抽取、核对、叙事
+        ├── src/content_filter.cpp                    相关性、时效与内容质量门控
+        ├── src/source_policy.cpp                     来源分级与查询构造
+        ├── src/video_source.cpp                      B站 / 抖音解析、评论分类、信任档
+        ├── src/model_router.cpp                      本地 / 云端任务路由与事务额度
+        ├── src/infra_client.cpp                      可选对接本机 SearXNG / Crawl4AI / RSSHub
+        └── src/notify.cpp                            飞书推送
                     │
                     ├── Ollama (OpenAI 兼容 /v1)
                     ├── DeepSeek (可选)
+                    ├── infra/ (SearXNG / Crawl4AI / RSSHub，可选)
                     └── tools/browser/ (Node + playwright-core + 本机 Edge)
 ```
 
@@ -64,12 +68,13 @@ src/server.cpp  ──────────────  SQLite (data/qianqie
 - Microsoft Edge（使用系统已安装的 Edge）
 - [Ollama](https://ollama.com/)：默认使用 `qwen2.5:7b-instruct`，向量去重使用 `bge-m3`
 - 可选：DeepSeek API Key（云端追问 / 低置信度升级）
+- 可选：Docker Desktop / WSL2 Docker Engine（用于 `infra/` 本地搜索与抓取服务）
 
 ## 快速开始
 
 ```powershell
-git clone <this-repo>
-cd 潜窃
+git clone https://github.com/Rq-Jz/0203.git
+cd 0203
 
 # 1. 本地模型
 ollama pull qwen2.5:7b-instruct
@@ -94,7 +99,7 @@ bin\qianqie.exe serve
 
 也可以直接双击 **`启动.bat`**：首次运行会自动编译，然后用 Edge 应用窗口打开研究台；关窗时如果服务是它拉起的，会一并收尾。想用默认浏览器打开，则双击 **`启动-网页版.bat`**。
 
-> `build.ps1` 会创建 `Q:` 盘符映射来规避中文路径传给 MinGW 的编码问题。如果 `Q:` 已被占用，先执行 `subst Q: /D` 再运行。
+> `build.ps1` 会创建 `Q:` 盘符映射来规避中文路径传给 MinGW 的编码问题。如果 `Q:` 已被占用，先执行 `subst Q: /D` 再运行。如需同时启用本机 Docker 搜索与抓取服务，可在配置完成后运行 `.\infra\start.ps1`（详见 [`infra/README.md`](infra/README.md)）。
 
 ## 配置
 
@@ -109,6 +114,8 @@ bin\qianqie.exe serve
 | `video` | 视频配额、评论开关、缓存时间、最大年龄 |
 | `push` | 飞书机器人；Webhook 和加签密钥只写不读 |
 
+云端额度在发送请求前通过 SQLite 事务预记，收到完整 usage 后结算。输入按 UTF-8 字节加消息开销保守估算，单次输出不超过 4096 token 且受每日剩余额度约束；未返回完整 usage 或请求中断时保留预记额度。`on_exhausted=cloud` 仍表示主动允许超过每日额度。
+
 ## 隐私与安全
 
 - `data/config.json`、数据库、日志、研究完整报告、Edge 配置、浏览器登录态都在 `.gitignore` 中，不会被提交。
@@ -119,7 +126,7 @@ bin\qianqie.exe serve
 
 ## 测试
 
-- `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_unit.ps1`：编译并运行单元测试，不联网、不调用模型。
+- `powershell -NoProfile -ExecutionPolicy Bypass -File tests/run_unit.ps1`：编译并运行 8 组离线单元测试（追问意图、来源策略、视频解析、LLM 用量、逻辑回归、搜索质量、基础设施客户端、内容过滤），不联网、不调用模型。
 - `node --check web/app.js`：前端语法检查。
 - `powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e.ps1`：针对已运行的 `127.0.0.1:8788` 服务做接口与页面冒烟测试；会创建一个临时方向并在结束时删除。
 - `tools/browser/` 下的 `ui_smoke.js`、`ui_layers_smoke.js`、`push_ui_smoke.js` 需要已安装依赖并运行服务；`ask_ui_smoke.js` 会发起一次真实追问，可能产生云端费用，默认不要跑。
@@ -129,8 +136,9 @@ bin\qianqie.exe serve
 ## 目录
 
 ```text
-src/                 C++ 后端（研究引擎、方向、来源策略、视频、模型路由、HTTP 服务、旧原生界面）
-web/                 研究台前端（原生 HTML/CSS/JS，本地字体 Saira）
+src/                 C++ 后端（研究引擎、方向调度、内容过滤、来源策略、视频解析、模型路由、基础设施客户端、HTTP 服务等）
+web/                 研究台前端（原生 HTML/CSS/JS，含研究台 index.html、流程视图 flow.html 与移动端 m.html，本地字体 Saira）
+infra/               Docker Compose 本地基础设施（SearXNG、RSSHub、Crawl4AI 与启停脚本）
 tools/browser/       搜索与页面渲染小工（Node + playwright-core + 系统 Edge）
 tests/               端到端测试、单元测试与手工探针
 docs/                API 契约与界面截图
@@ -145,5 +153,3 @@ data/                本地数据（配置、数据库、日志不提交；sourc
 本项目使用 **Apache License 2.0**：可以自由使用、修改和分发（包括商用），需要保留许可证、版权与归属声明；分发修改后的版本时，要在改动过的文件里注明改动。许可证不提供任何担保。全文见 [`LICENSE`](LICENSE)，归属声明见 [`NOTICE`](NOTICE)。
 
 第三方组件的版权与许可证见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)；Saira 字体的 SIL OFL 1.1 全文见 [`web/OFL.txt`](web/OFL.txt)。
-
-云端额度在发送请求前通过 SQLite 事务预记，收到完整 usage 后结算。输入按 UTF-8 字节加消息开销保守估算，单次输出不超过 4096 token 且受每日剩余额度约束；未返回完整 usage 或请求中断时保留预记额度。`on_exhausted=cloud` 仍表示主动允许超过每日额度。
