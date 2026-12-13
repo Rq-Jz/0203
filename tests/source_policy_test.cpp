@@ -57,7 +57,7 @@ int main() {
     check(first_party_domain_for_text("二游 新版本今天上线").empty(),
           "generic Chinese text has no official domain");
     std::string site_q = official_site_query_for_text("明日方舟新干员技能分析");
-    check(site_q == "site:hypergryph.com 新干员技能分析", "official site query drops brand name");
+    check(site_q == "site:hypergryph.com 新干员技能", "official site query drops brand name");
     check(official_site_query_for_text("绝区零 新角色 背景故事") ==
               "site:mihoyo.com 新角色 背景故事",
           "Chinese alias site query keeps event terms");

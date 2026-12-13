@@ -5,6 +5,7 @@
 #include <atomic>
 #include <set>
 #include "config.h"
+#include "content_filter.h"
 #include "store.h"
 #include "model_router.h"
 #include "browser.h"
@@ -13,6 +14,8 @@
 namespace qq {
 
 struct ResearchOptions {
+    FilterContext filter_ctx;
+    bool has_filter_ctx = false;
     // 方向背景（给查询规划器）；为空时按普通主题研究。
     std::string context;
     // 方向引擎已经规划好的查询：[{q,lang}]。非空时跳过模型规划。
@@ -86,6 +89,8 @@ public:
 private:
     struct SearchHit {
         std::string title, url, snippet, query, lang;
+        std::string published;
+        int llm_rank = -1;
         int rank = 0;
         double score = 0;
         // 视频平台条目：只作为旁证，不占官网/权威来源的位置。
@@ -122,6 +127,11 @@ private:
     std::string fallback_markdown(const std::string& topic, const std::vector<PageRow>& pages) const;
     std::string build_sources_md(const std::vector<PageRow>& pages) const;
     std::string save_markdown_file(const std::string& topic, const std::string& markdown) const;
+
+    FilterContext filter_ctx_;
+    FilterAudit filter_audit_;
+    bool searxng_down_ = false;
+    bool crawl4ai_down_ = false;
 
     Config& cfg_;
     Store& store_;

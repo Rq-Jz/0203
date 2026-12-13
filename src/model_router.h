@@ -41,6 +41,11 @@ private:
     std::string choose(const std::string& task);
     void cooldown_from_error(const std::string& err);
 
+    // Serialize cloud admission, request and settlement; local work is unaffected.
+    std::mutex cloud_mu_;
+    bool invoke(const std::string& lane, const std::string& task,
+                const nlohmann::json& messages, std::string& err, LlmUsage& usage,
+                const std::function<bool(Llm&, LlmUsage&)>& call);
     Config& cfg_;
     Store& store_;
     Llm cloud_, local_;

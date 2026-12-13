@@ -18,6 +18,10 @@ struct HttpResponse {
 HttpResponse http_get(const std::string& url, int timeout_sec, const std::string& user_agent,
                       const std::map<std::string, std::string>& extra_headers = {});
 
+HttpResponse http_get_local(const std::string& url, int timeout_sec, const std::string& user_agent,
+                            const std::map<std::string, std::string>& extra_headers = {},
+                            const std::string& allow_origin = "");
+
 HttpResponse http_post_json(const std::string& url, const std::string& json_body, int timeout_sec,
                             const std::map<std::string, std::string>& headers = {});
 

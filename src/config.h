@@ -18,6 +18,7 @@ struct SourceDef {
     std::string wait_selector;
     // 仅由 list_sources() 填充
     std::string last_fetch_at, last_status, last_error;
+    int fail_streak = 0;
 };
 
 // 手机简讯推送。当前只支持飞书群自定义机器人。
@@ -79,6 +80,9 @@ struct Config {
         std::string browser_fallback = "so";
         int max_results_per_query = 10;
         int min_interval_ms = 1200;
+        std::string searxng_url;
+        std::string searxng_engines;
+        int searxng_timeout_seconds = 12;
     } search;
     struct {
         int max_queries_per_run = 10;
@@ -93,7 +97,7 @@ struct Config {
         int base_slots = 4;          // 常规预留视频位；正文太少时可再追加
         int max_slots = 5;           // 单轮最多几条视频
         double min_weight = 1.5;     // 低于此权重的视频不进候选
-        int max_age_days = 365;      // 宽口径探索时的时效上限
+        int max_age_days = 30;       // 宽口径探索时的时效上限
         int cache_hours = 12;        // 视频页缓存；评论/文稿需要比普通网页更新更快
         bool comments = true;        // 读评论区（只作旁证，不计来源数）
         int comment_limit = 20;      // 每页最多保留多少条主评论
@@ -106,6 +110,10 @@ struct Config {
         int auto_refresh_minutes = 60;
         int max_items_per_feed = 25;
         bool initial_refresh = true;
+        std::string crawl4ai_url;
+        std::string crawl4ai_token;
+        int crawl4ai_timeout_seconds = 30;
+        std::string rsshub_url;
     } crawler;
     struct { bool auto_daily = true; int auto_hour = 22; } digest;
 

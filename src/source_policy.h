@@ -36,8 +36,16 @@ bool source_is_auxiliary(int tier);
 
 // 如果实体能映射到已知官网（Nintendo → nintendo.com），返回该域名；否则返回空。
 std::string first_party_domain_for_entities(const std::vector<std::string>& entities);
+// 文本只是品牌/作品名（“原神”“Genshin Impact”“duo 原神”），没有本轮事件
+// 指向。这种核心生成“官方/公告/发售时间/价格”查询只会召回首页和旧攻略。
+bool text_is_brand_only(const std::string& text);
 // 域名是否属于这段文字里提到的某个品牌（用于判断官网是不是“这件事的官网”）。
 bool domain_matches_text(const std::string& domain, const std::string& text);
+// 品牌/作品名是不是只是分句里的对比对象（“均分超《原神》”）。
+// 这种位置上的品牌不能作为“这件事的官网”归属。
+bool mention_is_comparison(const std::string& text, size_t pos);
+// 文本里最早出现的品牌是否是对比对象。
+bool first_brand_is_comparison(const std::string& text);
 // 直接从一段自然语言里找品牌/产品名并映射到官网；中文专名（绝区零、明日方舟）
 // 无法靠 ASCII 实体抽取拿到时用这个。
 std::string first_party_domain_for_text(const std::string& text);

@@ -603,6 +603,28 @@ std::string utf8_truncate(std::string s, size_t max_bytes) {
     return s;
 }
 
+std::string utf8_scrub(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        size_t n = 0;
+        if (c < 0x80) n = 1;
+        else if ((c & 0xE0) == 0xC0) n = 2;
+        else if ((c & 0xF0) == 0xE0) n = 3;
+        else if ((c & 0xF8) == 0xF0) n = 4;
+        if (n == 0 || i + n > s.size()) { i++; continue; }
+        bool ok = true;
+        for (size_t k = 1; k < n; ++k)
+            if (((unsigned char)s[i + k] & 0xC0) != 0x80) { ok = false; break; }
+        if (!ok) { i++; continue; }
+        out.append(s, i, n);
+        i += n;
+    }
+    return out;
+}
+
 // ================= 日志 =================
 static std::mutex g_log_mu;
 static std::deque<std::string> g_log_ring;

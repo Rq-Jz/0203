@@ -20,8 +20,8 @@ public:
         : cfg_(cfg), store_(store), router_(router), browser_(cfg.root + "/tools/browser/browser_fetch.js") {}
     ~Pipeline();
 
-    void start_refresh();                 // 后台线程跑一轮（若已在跑则忽略）
-    void run_refresh_blocking();          // 同步跑一轮（CLI 用）
+    void start_refresh(bool model_work = true);   // 后台线程跑一轮（若已在跑则忽略）
+    void run_refresh_blocking();                  // 同步跑一轮（CLI 用）
     bool running() const { return running_.load(); }
     nlohmann::json status_json();
 
@@ -36,7 +36,7 @@ public:
     void stop_auto();
 
 private:
-    void refresh_worker();
+    void refresh_worker(bool model_work);
     int summarize_items(const std::vector<ItemRow>& items);
     int ingest_browser_source(const SourceDef& src, std::string& err);   // 浏览器渲染 + AI 抽取条目
     void add_log(const std::string& m);

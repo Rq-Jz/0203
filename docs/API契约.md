@@ -571,3 +571,7 @@ data: {"done":true,"mode":"research","result":{...}}
 `GET /<单段文件名>` → `web/<文件名>`（例如 `/app.js`、`/style.css`、`/Saira.ttf`、`/favicon.svg`）
 
 静态路由只接受单段文件名，不接受子目录。字体 `Saira.ttf` 因此放在 `web/` 根目录；字体许可证见 `web/OFL.txt`。
+
+## 写接口访问边界
+
+所有 `/api/` 下非 GET/HEAD 请求均要求回环来源、本机 Host 和 `X-QianQie: 1`，不满足时返回 403。局域网访问仅可读取；普通 POST 与 SSE POST 使用相同规则。

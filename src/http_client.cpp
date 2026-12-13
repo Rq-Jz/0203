@@ -55,7 +55,7 @@ static std::string win_err(DWORD code) {
     if (n && buf) out = trim(wide_to_utf8(std::wstring(buf, n)));
     if (buf) LocalFree(buf);
     if (out.empty()) out = "WinHTTP 错误码 " + std::to_string((int)code);
-    return out;
+    return "WinHTTP " + std::to_string(code) + ": " + out;
 }
 
 static std::string query_header(HINTERNET req, DWORD query) {
@@ -193,6 +193,58 @@ HttpResponse http_get(const std::string& url, int timeout_sec, const std::string
     std::string cur = url;
     for (int hop = 0; hop <= 5; ++hop) {
         if (is_private_url(cur)) {
+            HttpResponse r;
+            r.err = "拒绝访问内网地址";
+            return r;
+        }
+        HttpResponse r = do_request(cur, L"GET", h, nullptr, timeout_sec, nullptr, false);
+        if (!r.err.empty()) return r;
+        if (r.status < 300 || r.status >= 400 || r.status == 304) return r;
+        if (r.location.empty()) return r;
+        std::string next = url_resolve(cur, r.location);
+        if (next.empty()) { r.err = "重定向地址无法解析"; return r; }
+        cur = next;
+    }
+    HttpResponse r;
+    r.err = "重定向次数过多";
+    return r;
+}
+
+// Validate the authority before granting any private-network exception.
+static std::string local_origin(const std::string& url) {
+    for (unsigned char c : url)
+        if (c <= 32 || c == 127 || c == '\\') return "";
+    std::string origin = url_origin(url);
+    std::string low = to_lower(origin);
+    if (!starts_with(low, "http://") && !starts_with(low, "https://")) return "";
+    if (origin.find('@') != std::string::npos || origin.find('%') != std::string::npos) return "";
+    UrlParts up; std::string err;
+    if (!crack_url(url, up, err) || up.host.empty()) return "";
+    return low;
+}
+
+HttpResponse http_get_local(const std::string& url, int timeout_sec, const std::string& user_agent,
+                      const std::map<std::string, std::string>& extra_headers, const std::string& allow_origin) {
+    std::string allowed = local_origin(allow_origin);
+    if (allow_origin.empty()) {
+        std::string initial = local_origin(url);
+        UrlParts up; std::string err;
+        if (!initial.empty() && crack_url(url, up, err)) {
+            std::string host = to_lower(wide_to_utf8(up.host));
+            if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]")
+                allowed = initial;
+        }
+    }
+    std::map<std::string, std::string> h;
+    h["User-Agent"] = user_agent.empty() ? "QianQie/1.0" : user_agent;
+    h["Accept"] = "*/*";
+    h["Accept-Encoding"] = "gzip, deflate";
+    for (auto& kv : extra_headers) h[kv.first] = kv.second;
+
+    // 手动跟随重定向：每一跳都检查目标，避免公网页面 302 到 127.0.0.1 / 169.254.169.254。
+    std::string cur = url;
+    for (int hop = 0; hop <= 5; ++hop) {
+        if (is_private_url(cur) && (allowed.empty() || local_origin(cur) != allowed)) {
             HttpResponse r;
             r.err = "拒绝访问内网地址";
             return r;

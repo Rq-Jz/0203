@@ -1,10 +1,12 @@
 // src/source_policy.cpp — 来源分级的唯一实现
 #include "source_policy.h"
+#include "util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -20,13 +22,8 @@ std::string lower_ascii(std::string s) {
     return s;
 }
 
-bool ends_with(const std::string& s, const std::string& suffix) {
-    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-bool starts_with(const std::string& s, const std::string& prefix) {
-    return s.size() >= prefix.size() && s.compare(0, prefix.size(), prefix) == 0;
-}
+// starts_with / ends_with 直接用 util.h 的实现，避免和匿名命名空间里的
+// 同名函数产生重载歧义。
 
 std::string trim_ascii(const std::string& s) {
     size_t a = 0, b = s.size();
@@ -35,7 +32,7 @@ std::string trim_ascii(const std::string& s) {
     return s.substr(a, b - a);
 }
 
-std::vector<std::string> split(const std::string& s, char sep) {
+std::vector<std::string> split_nonempty(const std::string& s, char sep) {
     std::vector<std::string> out;
     std::string cur;
     for (char c : s) {
@@ -129,7 +126,10 @@ const char* const kLowQuality[] = {
     "pc6.com", "cr173.com", "downza.cn", "xiazai.zol.com.cn", "news.google.com",
     "baike.sogou.com", "baike.so.com", "zhidao.baidu.com", "wenku.baidu.com",
     "jingyan.baidu.com", "huggingface.co", "openrouter.ai", "deepseekmodel.com",
-    "datalearner.com", "apxml.com"
+    "datalearner.com", "apxml.com",
+    // 小游戏站/盗版下载站/小说百科/影视聚合页不是资讯来源。游戏方向
+    // 搜“坏蛋冰淇淋”时，7k7k、4399 的在线玩页面会挤掉真正的报道。
+    "7k7k.com", "4399.com", "4399.cn", "doyo.cn", "xxsy.net", "xigua36.com"
 };
 
 const LabeledDomain kSpecialists[] = {
@@ -229,6 +229,7 @@ const AliasRule kAliases[] = {
     {"mihoyo|hoyoverse|genshin|honkai|zenless|原神|崩坏|绝区零|米哈游", "mihoyo.com"},
     {"hypergryph|arknights|endfield|明日方舟|终末地|鹰角", "hypergryph.com"},
     {"kuro games|wuthering waves|鸣潮|库洛", "kurogame.com"},
+    {"silver palace|silverpalace|白银之城", "silverpalace.cn"},
     {"tencent|腾讯", "tencent.com"},
     {"netease|网易", "netease.com"},
     {"samsung|galaxy|三星", "samsung.com"},
@@ -349,7 +350,7 @@ std::string trim_query_edges(std::string s) {
 
 std::vector<std::string> domain_labels(const std::string& d) {
     std::vector<std::string> out;
-    for (auto& p : split(d, '.'))
+    for (auto& p : split_nonempty(d, '.'))
         if (!p.empty() && p != "www") out.push_back(p);
     return out;
 }
@@ -366,7 +367,7 @@ bool label_matches_entities(const std::string& d, const std::vector<std::string>
             if (std::isalnum(c)) compact += (char)c;
         if (compact.size() >= 4 && label_set.count(compact)) return true;
         // 多词实体只取最后一个词做品牌名：nintendo switch -> switch
-        auto words = split(e, ' ');
+        auto words = split_nonempty(e, ' ');
         if (!words.empty() && words.back().size() >= 4 && label_set.count(words.back()))
             return true;
     }
@@ -379,7 +380,7 @@ std::vector<std::string> alias_domains_for(const std::vector<std::string>& entit
         std::string e = normalize_phrase(raw);
         if (e.empty()) continue;
         for (auto& rule : kAliases) {
-            for (auto& alias_raw : split(rule.aliases, '|')) {
+            for (auto& alias_raw : split_nonempty(rule.aliases, '|')) {
                 std::string alias = normalize_phrase(alias_raw);
                 if (alias.empty()) continue;
                 if (phrase_contains(e, alias)) {
@@ -542,7 +543,7 @@ int specialist_sectors(const std::string& label) {
 
 bool text_mentions_alias(const std::string& norm) {
     for (auto& rule : kAliases) {
-        for (auto& alias_raw : split(rule.aliases, '|')) {
+        for (auto& alias_raw : split_nonempty(rule.aliases, '|')) {
             std::string alias = normalize_phrase(alias_raw);
             if (!alias.empty() && phrase_contains(norm, alias)) return true;
         }
@@ -553,7 +554,7 @@ bool text_mentions_alias(const std::string& norm) {
 bool domain_mentions_alias(const std::string& d, const std::string& norm) {
     for (auto& rule : kAliases) {
         if (!domain_is(d, rule.domain)) continue;
-        for (auto& alias_raw : split(rule.aliases, '|')) {
+        for (auto& alias_raw : split_nonempty(rule.aliases, '|')) {
             std::string alias = normalize_phrase(alias_raw);
             if (!alias.empty() && phrase_contains(norm, alias)) return true;
         }
@@ -784,19 +785,30 @@ std::string tidy_query_fragment(const std::string& s) {
 }
 
 // 同一段文字可能同时命中多个品牌（例如“Call of Duty on Switch”同时命中动视和任天堂）。
-// 取最长的别名，通常就是最具体的作品/产品名，而不是泛平台名。
+// 主语是句子里最先点名、且不是对比对象的那个品牌。“Xbox：目标2030年超越索尼和
+// 任天堂”里最长别名是 Nintendo，但 Xbox 才是这件事的主体；只按长度会拼出
+// site:nintendo.com Xbox。对比对象（“超越任天堂”）排到最后。
 bool best_alias_in_text(const std::string& text, const AliasRule*& out_rule, std::string& out_alias) {
     std::string norm = normalize_phrase(text);
     if (norm.empty()) return false;
+    std::string low = lower_ascii(text);
     bool found = false;
-    size_t best = 0;
+    size_t best_rank = std::string::npos;
+    size_t best_len = 0;
     for (auto& rule : kAliases) {
-        for (auto& alias_raw : split(rule.aliases, '|')) {
+        for (auto& alias_raw : split_nonempty(rule.aliases, '|')) {
             std::string alias = normalize_phrase(alias_raw);
             if (alias.empty() || !phrase_contains(norm, alias)) continue;
-            if (!found || alias.size() > best) {
+            size_t p = low.find(lower_ascii(alias_raw));
+            if (p == std::string::npos) p = low.find(lower_ascii(alias));
+            size_t rank = p == std::string::npos ? low.size() : p;
+            if (p != std::string::npos && mention_is_comparison(text, p))
+                rank += low.size() + 1000;
+            if (!found || rank < best_rank ||
+                (rank == best_rank && alias.size() > best_len)) {
                 found = true;
-                best = alias.size();
+                best_rank = rank;
+                best_len = alias.size();
                 out_rule = &rule;
                 out_alias = alias_raw;
             }
@@ -807,13 +819,66 @@ bool best_alias_in_text(const std::string& text, const AliasRule*& out_rule, std
 
 } // namespace
 
+bool mention_is_comparison(const std::string& text, size_t pos) {
+    if (pos == 0 || pos > text.size()) return false;
+    std::string low = lower_ascii(text);
+    // 跳过品牌名前面紧贴的书名号/引号/括号，只回看同一分句里的文字。
+    size_t b = pos;
+    for (;;) {
+        while (b > 0 && (unsigned char)low[b - 1] == ' ') b--;
+        bool moved = false;
+        for (const char* ch : { "《", "“", "「", "（", "(", "\"" }) {
+            std::string s = ch;
+            if (b >= s.size() && low.compare(b - s.size(), s.size(), s) == 0) {
+                b -= s.size();
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) break;
+    }
+    size_t from = b > 32 ? b - 32 : 0;
+    std::string pre = low.substr(from, b - from);
+    size_t cut = 0;
+    for (const char* mark : { "，", "。", "；", "！", "？", "：", "、",
+                              ",", ".", "!", "?", ";", ":" }) {
+        size_t p = pre.rfind(mark);
+        if (p != std::string::npos) cut = std::max(cut, p + std::strlen(mark));
+    }
+    pre = pre.substr(cut);
+    static const char* cmp[] = { "超", "比", "不如", "媲美", "看齐", "碾压",
+                                 "仅次于", "超越", "vs", "than", "beat", "like" };
+    for (const char* m : cmp)
+        if (pre.find(m) != std::string::npos) return true;
+    return false;
+}
+
+bool first_brand_is_comparison(const std::string& text) {
+    std::string low = lower_ascii(text);
+    size_t best = std::string::npos;
+    for (auto& rule : kAliases) {
+        for (auto& alias_raw : split_nonempty(rule.aliases, '|')) {
+            std::string a = lower_ascii(alias_raw);
+            if (a.size() < 2) continue;
+            size_t p = low.find(a);
+            if (p != std::string::npos && p < best) best = p;
+        }
+    }
+    if (best == std::string::npos) return false;
+    return mention_is_comparison(text, best);
+}
+
 std::string first_party_domain_for_text(const std::string& text) {
+    // “均分超《原神》：《影之刃零》…”里原神只是对比对象，不能拿
+    // mihoyo.com 当本轮事件的官网。
+    if (first_brand_is_comparison(text)) return "";
     const AliasRule* rule = nullptr;
     std::string alias;
     return best_alias_in_text(text, rule, alias) ? rule->domain : "";
 }
 
 std::string official_site_query_for_text(const std::string& text) {
+    if (first_brand_is_comparison(text)) return "";
     const AliasRule* rule = nullptr;
     std::string alias;
     if (!best_alias_in_text(text, rule, alias)) return "";
@@ -822,7 +887,7 @@ std::string official_site_query_for_text(const std::string& text) {
     // 官网才能按 Modern Warfare 搜到这一作的公告。
     std::string norm = normalize_phrase(text);
     std::string strip = alias;
-    for (auto& alias_raw : split(rule->aliases, '|')) {
+    for (auto& alias_raw : split_nonempty(rule->aliases, '|')) {
         std::string a = normalize_phrase(alias_raw);
         if (!a.empty() && phrase_contains(norm, a)) { strip = alias_raw; break; }
     }
@@ -891,9 +956,76 @@ std::string official_site_query_for_text(const std::string& text) {
     }
     best_word = std::max(best_word, word);
     if (cjk < 6 && best_word < 3) rest = tidy_query_fragment(trim_query_edges(text));
+    // 观点/分析的尾巴不是官网会写的词：“库洛投资AI公司的影响” 在
+    // site:kurogame.com 上只会拼出 0 条。只去掉结尾的评论性短语，
+    // 前面仍需保留具体事件词。
+    static const char* opinion_tails[] = {
+        "的影响", "影响", "的分析", "分析", "的解读", "解读", "的前景", "前景",
+        "的展望", "展望", "的观察", "观察", "意味着什么", "怎么看"
+    };
+    for (const char* tail : opinion_tails) {
+        std::string t(tail);
+        if (rest.size() > t.size() + 6 &&
+            rest.compare(rest.size() - t.size(), t.size(), t) == 0) {
+            rest = tidy_query_fragment(trim_query_edges(rest.substr(0, rest.size() - t.size())));
+            break;
+        }
+    }
+    for (const char* lead : { "如何看待", "怎么看待", "聊聊", "谈谈", "浅谈" }) {
+        std::string l(lead);
+        if (rest.size() > l.size() + 4 && rest.compare(0, l.size(), l) == 0)
+            rest = tidy_query_fragment(trim_query_edges(rest.substr(l.size())));
+    }
     std::string q = std::string("site:") + rule->domain;
     if (!rest.empty()) q += " " + rest;
-    return q;
+    return utf8_scrub(q);
+}
+
+bool text_is_brand_only(const std::string& text) {
+    std::string c = trim_ascii(text);
+    if (c.empty()) return false;
+    // “均分超原神”里的品牌只是对比对象，不是这件事的主语。
+    if (first_brand_is_comparison(c)) return false;
+    // “崩坏 3”“原神 5.0”里的数字是作品名的一部分，不是事件。不能因为
+    // 见到数字就当成有事件约束，否则“崩坏 3 官方公告/发售日期”会照发，
+    // 召回官网首页、旧攻略和账号交易页。
+    std::istringstream iss(c);
+    std::string tok;
+    std::vector<std::string> tokens;
+    while (iss >> tok) {
+        bool number = true;
+        for (unsigned char ch : tok)
+            if (!std::isdigit(ch) && ch != '.') { number = false; break; }
+        if (number) continue;
+        tokens.push_back(tok);
+    }
+    if (tokens.empty() || tokens.size() > 3) return false;
+    // 整个短语直接对应一个官网域名：原神 / 米哈游 / Genshin Impact。
+    if (!first_party_domain_for_entities({ c }).empty()) return true;
+    // 单个词自带版本号（“崩坏3”“Genshin5.0”）：去掉尾部的数字/点再对官网。
+    auto trim_version = [](const std::string& s) {
+        size_t b = s.size();
+        while (b > 0 && (std::isdigit((unsigned char)s[b - 1]) || s[b - 1] == '.')) b--;
+        return s.substr(0, b);
+    };
+    // 多个词硬拼的核心（“duo 原神”）：每个词都得是短专名，且至少一个
+    // 能对上官网，才算“只有品牌”。带事件动词的长词（“均分超原神”）不算。
+    bool any_domain = false;
+    for (auto& t : tokens) {
+        if (!first_party_domain_for_entities({ t }).empty()) {
+            any_domain = true;
+            continue;
+        }
+        std::string base = trim_version(t);
+        if (base.size() >= 3 && base != t &&
+            !first_party_domain_for_entities({ base }).empty()) {
+            any_domain = true;
+            continue;
+        }
+        // 一个汉字 3 字节；超过 12 字节通常是“新版本上线”这类事件短语。
+        if (t.size() > 12) return false;
+    }
+    return any_domain;
 }
 
 std::string first_party_domain_for_entities(const std::vector<std::string>& entities) {

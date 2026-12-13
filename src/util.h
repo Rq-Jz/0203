@@ -43,6 +43,9 @@ bool is_private_url(const std::string& url);
 std::string html_to_text(const std::string& html);  // 去标签/解码实体/压缩空白
 std::string extract_json_block(const std::string& text);  // 从 LLM 输出里抠出 JSON（支持 ``` 围栏）
 std::string utf8_truncate(std::string s, size_t max_bytes); // 字节数截断且不切断 UTF-8 字符
+// 删除非法/不完整的 UTF-8 字节。查询词来自模型和标题拼接，偶尔会带半截
+// 汉字，写进 JSON 时 nlohmann 会直接抛异常，整轮探索失败。
+std::string utf8_scrub(const std::string& s);
 
 // ---- 日志（stdout + 文件 + 内存环形缓冲） ----
 void log_init(const std::string& file_path);

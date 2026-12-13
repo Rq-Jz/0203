@@ -40,3 +40,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e.ps1
 
 - `fetcht.cpp`：抓取几个 RSS 源，打印状态码、响应头字节和解析结果。需要手动编译，依赖 `src/feed.cpp`、`src/http_client.cpp`、`src/util.cpp`。
 - `probe_sources.ps1`：批量探测候选新闻源的连通性。
+
+## 逻辑回归测试
+
+`logic_regression_test.cpp` 使用临时 SQLite 数据库与假模型传输，覆盖写接口来源校验、证据写入/方向删除失败回滚、跨连接额度预留、并发额度、空响应记账及缺失 usage。不会联网或调用真实模型。已加入 `run_unit.ps1`；测试程序静态链接运行库。
+
+`llm_usage_test.cpp` 以假 HTTP 传输验证空回答用量、输出上限和流式完整/缺失/非法 usage，不请求任何模型服务。

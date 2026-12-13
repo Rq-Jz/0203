@@ -128,6 +128,10 @@ private:
 nlohmann::json extract_entities(const std::string& text);
 // 从事实文本里提取一个事件日期（YYYY-MM-DD）；找不到返回空。
 std::string extract_event_date(const std::string& text);
+// 将并列多实体方向拆分为独立主体列表（剔除泛词、去重），用于轮询检索而非 AND 拼成一条。
+std::vector<std::string> split_direction_subjects(const DirectionRow& d, const nlohmann::json& keywords);
+// 拦截畸形或堆砌型查询（如 site:mihoyo.com 米、7 个品牌并列、整句关注意图）。
+bool query_is_malformed_or_stacked(const std::string& q);
 
 nlohmann::json direction_json(const DirectionRow& d);
 nlohmann::json creator_json(const CreatorRow& c);

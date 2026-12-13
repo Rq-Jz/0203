@@ -12,6 +12,11 @@ using nlohmann::json;
 
 namespace qq {
 
+static std::string infra_base(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    return s;
+}
+
 bool config_load(Config& c) {
     c.root = exe_dir();
     // exe 可能在 bin/ 下：优先向上找 web/ 所在目录
@@ -78,6 +83,10 @@ bool config_load(Config& c) {
         }
         if (j.contains("search") && j["search"].is_object()) {
             auto& s = j["search"];
+            c.search.searxng_url = infra_base(s.value("searxng_url", c.search.searxng_url));
+            c.search.searxng_engines = s.value("searxng_engines", c.search.searxng_engines);
+            int timeout = s.value("searxng_timeout_seconds", c.search.searxng_timeout_seconds);
+            c.search.searxng_timeout_seconds = timeout < 2 ? 2 : timeout > 60 ? 60 : timeout;
             c.search.browser_engine = s.value("browser_engine", c.search.browser_engine);
             c.search.browser_fallback = s.value("browser_fallback", c.search.browser_fallback);
             c.search.max_results_per_query = s.value("max_results_per_query", c.search.max_results_per_query);
@@ -111,6 +120,11 @@ bool config_load(Config& c) {
         }
         if (j.contains("crawler") && j["crawler"].is_object()) {
             auto& k = j["crawler"];
+            c.crawler.crawl4ai_url = infra_base(k.value("crawl4ai_url", c.crawler.crawl4ai_url));
+            c.crawler.crawl4ai_token = k.value("crawl4ai_token", c.crawler.crawl4ai_token);
+            c.crawler.rsshub_url = infra_base(k.value("rsshub_url", c.crawler.rsshub_url));
+            int timeout = k.value("crawl4ai_timeout_seconds", c.crawler.crawl4ai_timeout_seconds);
+            c.crawler.crawl4ai_timeout_seconds = timeout < 5 ? 5 : timeout > 120 ? 120 : timeout;
             c.crawler.threads = k.value("threads", c.crawler.threads);
             c.crawler.timeout_seconds = k.value("timeout_seconds", c.crawler.timeout_seconds);
             c.crawler.user_agent = k.value("user_agent", c.crawler.user_agent);

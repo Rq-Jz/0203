@@ -12,6 +12,22 @@ using nlohmann::json;
 
 namespace qq {
 
+// Caller holds Store::mu_ throughout the transaction.
+class StoreTransaction {
+    sqlite3* db_;
+    bool active_;
+public:
+    explicit StoreTransaction(sqlite3* db) : db_(db),
+        active_(sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK) {}
+    ~StoreTransaction() { if (active_) sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr); }
+    bool started() const { return active_; }
+    bool commit() {
+        if (!active_ || sqlite3_exec(db_, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) return false;
+        active_ = false;
+        return true;
+    }
+};
+
 #define BIND_TXT(st, i, s) sqlite3_bind_text(st, i, (s).c_str(), (int)(s).size(), SQLITE_TRANSIENT)
 
 static std::string col_txt(sqlite3_stmt* st, int i) {
@@ -85,6 +101,7 @@ bool Store::open(const std::string& path, std::string& err) {
         if (!has_col("briefs", "archived")) exec("ALTER TABLE briefs ADD COLUMN archived INTEGER DEFAULT 0");
         if (!has_col("sources", "fetch_mode")) exec("ALTER TABLE sources ADD COLUMN fetch_mode TEXT DEFAULT 'http'");
         if (!has_col("sources", "wait_selector")) exec("ALTER TABLE sources ADD COLUMN wait_selector TEXT DEFAULT ''");
+        if (!has_col("sources", "fail_streak")) exec("ALTER TABLE sources ADD COLUMN fail_streak INTEGER DEFAULT 0");
         if (!has_col("sources", "kind")) exec("ALTER TABLE sources ADD COLUMN kind TEXT DEFAULT 'rss'");
         if (!has_col("sources", "lang")) exec("ALTER TABLE sources ADD COLUMN lang TEXT DEFAULT ''");
         if (!has_col("sources", "tier")) exec("ALTER TABLE sources ADD COLUMN tier INTEGER DEFAULT 3");
@@ -137,7 +154,7 @@ void Store::init_schema() {
         "CREATE TABLE IF NOT EXISTS sources("
         " id INTEGER PRIMARY KEY AUTOINCREMENT,"
         " name TEXT, url TEXT UNIQUE, category_hint TEXT, official INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1,"
-        " fetch_mode TEXT DEFAULT 'http', wait_selector TEXT DEFAULT '',"
+        " fetch_mode TEXT DEFAULT 'http', wait_selector TEXT DEFAULT '', fail_streak INTEGER DEFAULT 0,"
         " kind TEXT DEFAULT 'rss', lang TEXT DEFAULT '', tier INTEGER DEFAULT 3, reputation REAL DEFAULT 0,"
         " config_json TEXT DEFAULT '',"
         " last_fetch_at TEXT, last_status TEXT, last_error TEXT);"
@@ -296,7 +313,7 @@ std::vector<SourceDef> Store::list_sources() {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_,
         "SELECT id,name,url,category_hint,official,enabled,last_fetch_at,last_status,last_error,"
-        "fetch_mode,wait_selector FROM sources ORDER BY id",
+        "fetch_mode,wait_selector,COALESCE(fail_streak,0) FROM sources ORDER BY id",
         -1, &st, nullptr) != SQLITE_OK) return out;
     while (sqlite3_step(st) == SQLITE_ROW) {
         SourceDef d;
@@ -311,6 +328,7 @@ std::vector<SourceDef> Store::list_sources() {
         d.last_error = col_txt(st, 8);
         d.fetch_mode = col_txt(st, 9);
         d.wait_selector = col_txt(st, 10);
+        d.fail_streak = sqlite3_column_int(st, 11);
         if (d.fetch_mode.empty()) d.fetch_mode = "http";
         out.push_back(std::move(d));
     }
@@ -353,13 +371,17 @@ long long Store::add_source(const SourceDef& s, std::string& err) {
 void Store::update_source_fetch(long long id, const std::string& status, const std::string& err) {
     std::lock_guard<std::mutex> lk(mu_);
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db_, "UPDATE sources SET last_fetch_at=?, last_status=?, last_error=? WHERE id=?",
+    if (sqlite3_prepare_v2(db_,
+        "UPDATE sources SET last_fetch_at=?, last_status=?, last_error=?, "
+        "fail_streak=CASE WHEN ?='fail' OR ?<>'' THEN COALESCE(fail_streak,0)+1 ELSE 0 END WHERE id=?",
         -1, &st, nullptr) != SQLITE_OK) return;
     std::string t = now_str("%Y-%m-%d %H:%M");
     BIND_TXT(st, 1, t);
     BIND_TXT(st, 2, status);
     BIND_TXT(st, 3, err);
-    sqlite3_bind_int64(st, 4, id);
+    BIND_TXT(st, 4, status);
+    BIND_TXT(st, 5, err);
+    sqlite3_bind_int64(st, 6, id);
     sqlite3_step(st);
     sqlite3_finalize(st);
 }
@@ -1584,6 +1606,8 @@ bool Store::set_direction_enabled(long long id, bool enabled) {
 
 bool Store::delete_direction(long long id) {
     std::lock_guard<std::mutex> lk(mu_);
+    StoreTransaction tx(db_);
+    if (!tx.started()) return false;
     static const char* tables[] = {
         "relation_evidence", "relations", "finding_evidence", "findings",
         "traces", "explain_messages", "direction_runs", "direction_creators"
@@ -1598,17 +1622,18 @@ bool Store::delete_direction(long long id) {
             sql += " WHERE direction_id=?";
         }
         sqlite3_stmt* st = nullptr;
-        if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) continue;
+        if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &st, nullptr) != SQLITE_OK) return false;
         sqlite3_bind_int64(st, 1, id);
-        sqlite3_step(st);
+        int rc = sqlite3_step(st);
         sqlite3_finalize(st);
+        if (rc != SQLITE_DONE) return false;
     }
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_, "DELETE FROM directions WHERE id=?", -1, &st, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_int64(st, 1, id);
     bool ok = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db_) > 0;
     sqlite3_finalize(st);
-    return ok;
+    return ok && tx.commit();
 }
 
 void Store::set_direction_memory(long long id, const std::string& memory_json) {
@@ -1782,6 +1807,21 @@ bool Store::get_direction_run(long long id, DirectionRunRow& out) {
 
 long long Store::add_finding(const FindingRow& f) {
     std::lock_guard<std::mutex> lk(mu_);
+    return add_finding_locked(f);
+}
+
+long long Store::add_finding_with_evidence(const FindingRow& f, FindingEvidenceRow e) {
+    std::lock_guard<std::mutex> lk(mu_);
+    StoreTransaction tx(db_);
+    if (!tx.started()) return -1;
+    long long id = add_finding_locked(f);
+    if (id <= 0) return -1;
+    e.finding_id = id;
+    if (!add_finding_evidence_locked(e) || !tx.commit()) return -1;
+    return id;
+}
+
+long long Store::add_finding_locked(const FindingRow& f) {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_,
         "INSERT INTO findings(direction_id,first_run_id,last_run_id,research_run_id,claim_id,page_id,"
@@ -1941,10 +1981,14 @@ bool Store::get_finding(long long id, FindingRow& out) {
 
 void Store::add_finding_evidence(const FindingEvidenceRow& e) {
     std::lock_guard<std::mutex> lk(mu_);
+    add_finding_evidence_locked(e);
+}
+
+bool Store::add_finding_evidence_locked(const FindingEvidenceRow& e) {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_,
         "INSERT OR IGNORE INTO finding_evidence(finding_id,page_id,claim_id,run_id,quote,url,domain,title,created_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, nullptr) != SQLITE_OK) return;
+        " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, nullptr) != SQLITE_OK) return false;
     sqlite3_bind_int64(st, 1, e.finding_id);
     sqlite3_bind_int64(st, 2, e.page_id);
     sqlite3_bind_int64(st, 3, e.claim_id);
@@ -1954,8 +1998,9 @@ void Store::add_finding_evidence(const FindingEvidenceRow& e) {
     BIND_TXT(st, 7, e.domain);
     BIND_TXT(st, 8, e.title);
     BIND_TXT(st, 9, now_str("%Y-%m-%d %H:%M:%S"));
-    sqlite3_step(st);
+    int rc = sqlite3_step(st);
     sqlite3_finalize(st);
+    return rc == SQLITE_DONE && sqlite3_changes(db_) > 0;
 }
 
 std::vector<FindingEvidenceRow> Store::evidence_of_finding(long long finding_id) {
@@ -2293,12 +2338,15 @@ void Store::save_digest(const std::string& date, const std::string& body) {
 }
 
 // ================= usage / stats / meta =================
-void Store::add_usage(const std::string& purpose, const std::string& model, int p, int c,
+long long Store::add_usage(const std::string& purpose, const std::string& model, int p, int c,
                       const std::string& lane) {
     std::lock_guard<std::mutex> lk(mu_);
+    return add_usage_locked(purpose, model, p, c, lane);
+}
+long long Store::add_usage_locked(const std::string& purpose, const std::string& model, int p, int c, const std::string& lane) {
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_, "INSERT INTO usage_log(ts,purpose,model,prompt_tokens,completion_tokens,lane) VALUES(?,?,?,?,?,?)",
-        -1, &st, nullptr) != SQLITE_OK) return;
+        -1, &st, nullptr) != SQLITE_OK) return -1;
     std::string now = now_str("%Y-%m-%d %H:%M:%S");
     BIND_TXT(st, 1, now);
     BIND_TXT(st, 2, purpose);
@@ -2306,22 +2354,52 @@ void Store::add_usage(const std::string& purpose, const std::string& model, int 
     sqlite3_bind_int(st, 4, p);
     sqlite3_bind_int(st, 5, c);
     BIND_TXT(st, 6, lane);
-    sqlite3_step(st);
+    int rc = sqlite3_step(st);
     sqlite3_finalize(st);
+    return rc == SQLITE_DONE ? sqlite3_last_insert_rowid(db_) : -1;
 }
-void Store::tokens_today(int& p, int& c, const std::string& lane) {
+bool Store::tokens_today(int& p, int& c, const std::string& lane) {
     std::lock_guard<std::mutex> lk(mu_);
+    return tokens_today_locked(p, c, lane);
+}
+bool Store::tokens_today_locked(int& p, int& c, const std::string& lane) {
     p = c = 0;
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_, "SELECT COALESCE(SUM(prompt_tokens),0),COALESCE(SUM(completion_tokens),0) "
         "FROM usage_log WHERE ts>=? AND (?='' OR lane=?)",
-        -1, &st, nullptr) != SQLITE_OK) return;
+        -1, &st, nullptr) != SQLITE_OK) return false;
     std::string start = now_str("%Y-%m-%d") + " 00:00:00";
     BIND_TXT(st, 1, start);
     BIND_TXT(st, 2, lane);
     BIND_TXT(st, 3, lane);
-    if (sqlite3_step(st) == SQLITE_ROW) { p = sqlite3_column_int(st, 0); c = sqlite3_column_int(st, 1); }
+    bool ok = sqlite3_step(st) == SQLITE_ROW;
+    if (ok) { p = sqlite3_column_int(st, 0); c = sqlite3_column_int(st, 1); }
     sqlite3_finalize(st);
+    return ok;
+}
+long long Store::reserve_cloud_usage(const std::string& task, const std::string& model, int prompt,
+                                    long long prompt_limit, long long completion_limit, bool unlimited, int& completion) {
+    std::lock_guard<std::mutex> lk(mu_);
+    StoreTransaction tx(db_);
+    if (!tx.started()) return -1;
+    int p = 0, c = 0;
+    if (!tokens_today_locked(p, c, "cloud")) return -1;
+    long long remaining = completion_limit - c;
+    if (!unlimited && (prompt > prompt_limit - p || remaining <= 0)) return -1;
+    completion = unlimited ? 4096 : static_cast<int>(std::min(4096LL, remaining));
+    long long id = add_usage_locked(task, model, prompt, completion, "cloud");
+    return id > 0 && tx.commit() ? id : -1;
+}
+bool Store::settle_usage(long long id, int p, int c) {
+    std::lock_guard<std::mutex> lk(mu_);
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_, "UPDATE usage_log SET prompt_tokens=?,completion_tokens=? WHERE id=?", -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int(st, 1, p);
+    sqlite3_bind_int(st, 2, c);
+    sqlite3_bind_int64(st, 3, id);
+    bool ok = sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db_) > 0;
+    sqlite3_finalize(st);
+    return ok;
 }
 int Store::count_briefs_all() {
     std::lock_guard<std::mutex> lk(mu_);

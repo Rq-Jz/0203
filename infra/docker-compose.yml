@@ -1,0 +1,47 @@
+# Mainland China: override full image names (including registry prefixes) in
+# infra/.env with SEARXNG_IMAGE, RSSHUB_IMAGE and CRAWL4AI_IMAGE for local mirrors.
+# No overseas proxy is configured. Published ports are loopback-only.
+services:
+  searxng:
+    image: ${SEARXNG_IMAGE:-searxng/searxng:latest}
+    container_name: qianqie-searxng
+    restart: unless-stopped
+    ports: ["127.0.0.1:8888:8080"]
+    volumes: ["./searxng/settings.yml:/etc/searxng/settings.yml:ro"]
+    environment:
+      TZ: Asia/Shanghai
+      SEARXNG_BASE_URL: http://127.0.0.1:8888/
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    networks: [qianqie-infra]
+
+  rsshub:
+    image: ${RSSHUB_IMAGE:-diygod/rsshub:latest}
+    container_name: qianqie-rsshub
+    restart: unless-stopped
+    ports: ["127.0.0.1:1200:1200"]
+    environment:
+      NODE_ENV: production
+      CACHE_TYPE: memory
+      CACHE_EXPIRE: "300"
+      REQUEST_TIMEOUT: "15000"
+      TZ: Asia/Shanghai
+    networks: [qianqie-infra]
+
+  crawl4ai:
+    image: ${CRAWL4AI_IMAGE:-unclecode/crawl4ai:latest}
+    container_name: qianqie-crawl4ai
+    restart: unless-stopped
+    ports: ["127.0.0.1:11235:11235"]
+    shm_size: "2gb"
+    environment:
+      TZ: Asia/Shanghai
+      MAX_CONCURRENT_TASKS: "4"
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}
+      GUNICORN_BIND: "0.0.0.0:11235"
+    networks: [qianqie-infra]
+
+networks:
+  qianqie-infra:
+    name: qianqie-infra
+    driver: bridge

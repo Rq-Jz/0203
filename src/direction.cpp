@@ -1,5 +1,7 @@
 // src/direction.cpp — 方向探索：像人一样连续检索，把事实串成可追问的线索
 #include "direction.h"
+#include "content_filter.h"
+#include <stdexcept>
 #include "semantic.h"
 #include "source_policy.h"
 #include "util.h"
@@ -13,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <sstream>
@@ -22,6 +25,12 @@ using nlohmann::json;
 namespace qq {
 
 // ================= 小工具 =================
+static void append_filter_anchor(std::vector<std::string>& anchors, const std::string& raw) {
+    std::string value = trim(raw);
+    if (!value.empty() && std::find(anchors.begin(), anchors.end(), value) == anchors.end())
+        anchors.push_back(value);
+}
+
 static std::string lower_ascii(std::string s) {
     for (char& c : s) {
         unsigned char u = (unsigned char)c;
@@ -39,6 +48,310 @@ static bool has_cjk(const std::string& s) {
         if (c >= 0x80) return true;
     }
     return false;
+}
+
+static bool text_has_digit(const std::string& s) {
+    for (unsigned char c : s)
+        if (c >= '0' && c <= '9') return true;
+    return false;
+}
+
+static bool text_has_latin(const std::string& s) {
+    for (unsigned char c : s)
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return true;
+    return false;
+}
+
+static unsigned utf8_codepoint(const std::string& ch) {
+    unsigned char c = ch.empty() ? 0 : (unsigned char)ch[0];
+    if (c < 0x80) return c;
+    if ((c & 0xE0) == 0xC0 && ch.size() >= 2)
+        return ((unsigned)(c & 0x1F) << 6) | ((unsigned char)ch[1] & 0x3F);
+    if ((c & 0xF0) == 0xE0 && ch.size() >= 3)
+        return ((unsigned)(c & 0x0F) << 12) | (((unsigned char)ch[1] & 0x3F) << 6) |
+               ((unsigned char)ch[2] & 0x3F);
+    if ((c & 0xF8) == 0xF0 && ch.size() >= 4)
+        return ((unsigned)(c & 0x07) << 18) | (((unsigned char)ch[1] & 0x3F) << 12) |
+               (((unsigned char)ch[2] & 0x3F) << 6) | ((unsigned char)ch[3] & 0x3F);
+    return c;
+}
+
+static bool han_char(const std::string& ch) {
+    unsigned cp = utf8_codepoint(ch);
+    return (cp >= 0x3400 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF);
+}
+
+// 标题里的动词/套话。“Nintendo Reveals Surprise Pikmin Day Direct”这样的
+// 全大写标题，以前会被整句当成事件名，再派生出 “surprise reveals” 这种
+// 0 结果查询。这里只剔除没有区分度的词，保留 Nintendo / Pikmin / Direct。
+static const std::set<std::string>& headline_stop_words() {
+    static const std::set<std::string> s = {
+        "a", "an", "the", "and", "or", "but", "for", "with", "from", "into", "onto",
+        "over", "under", "after", "before", "about", "through", "than", "then",
+        "new", "news", "latest", "update", "updates", "updated", "updating",
+        "release", "released", "releases", "releasing", "launch", "launches",
+        "launched", "launching", "announce", "announces", "announced", "announcing",
+        "announcement", "announcements", "reveal", "reveals", "revealed", "revealing",
+        "unveil", "unveils", "unveiled", "unveiling", "confirm", "confirms",
+        "confirmed", "confirming", "report", "reports", "reported", "reporting",
+        "say", "says", "said", "saying", "claim", "claims", "claimed", "claiming",
+        "show", "shows", "showed", "shown", "showing", "drop", "drops", "dropped",
+        "dropping", "surprise", "surprises", "surprised", "surprising", "tease",
+        "teases", "teased", "teasing", "coming", "comes", "arrive", "arrives",
+        "arriving", "bring", "brings", "bringing", "add", "adds", "added", "adding",
+        "get", "gets", "getting", "got", "make", "makes", "making", "made",
+        "take", "takes", "taking", "took", "offer", "offers", "offered", "offering",
+        "include", "includes", "included", "including", "introduce", "introduces",
+        "introduced", "introducing", "expand", "expands", "expanded", "expanding",
+        "win", "wins", "won", "winning", "hit", "hits", "hitting", "top", "tops",
+        "topped", "topping", "available", "unavailable", "continue", "continues",
+        "continued", "insist", "insists", "insisted", "plummet", "plummets",
+        "plummeted", "demand", "demands", "console", "consoles", "hardware",
+        "software", "leader", "leaders", "leadership", "chief", "executive",
+        "officer", "president", "chairman", "founder", "boss", "ceo", "cto", "cfo",
+        "director", "editor", "staff", "team", "teams", "company", "companies",
+        "industry", "market", "global", "world", "first", "last", "next", "best",
+        "worst", "big", "biggest", "major", "massive", "huge", "more", "most",
+        "free", "paid", "sale", "deal", "deals", "how", "why", "what", "when",
+        "where", "who", "which", "this", "that", "these", "those", "it", "its",
+        "they", "their", "we", "our", "you", "your", "he", "she", "his", "her",
+        "will", "would", "could", "should", "can", "may", "might", "must", "not",
+        "no", "just", "also", "even", "only", "very", "much", "many", "some",
+        "any", "all", "each", "every", "both", "few", "other", "own", "same",
+        "too", "now", "here", "there", "still", "again", "one", "two", "three",
+        "officially", "second", "third", "fourth", "fifth", "sixth", "seventh",
+        "eighth", "ninth", "tenth", "final", "footage", "seemingly", "online",
+        "clip", "clips", "leak", "leaks", "leaked", "leaking"
+    };
+    return s;
+}
+
+static const std::set<std::string>& query_template_words() {
+    static const std::set<std::string> s = {
+        "official", "announcement", "news", "release", "date", "price", "update",
+        "patch", "notes", "trailer", "gameplay", "detail", "details", "feature",
+        "features", "featured", "preview", "review", "guide", "game", "games",
+        "gaming", "play", "player", "players", "day", "days", "week", "month",
+        "year", "site", "video", "watch", "store", "buy", "download", "free"
+    };
+    return s;
+}
+
+static const std::set<std::string>& zh_generic_words() {
+    static const std::set<std::string> s = {
+        "游戏", "手游", "网游", "二游", "单机", "主机", "行业", "科技", "数码",
+        "公司", "产品", "市场", "玩家", "社区", "资讯", "新闻", "消息", "动态",
+        "技术", "硬件", "软件", "互联网", "最新", "最近", "官方", "公告", "发布",
+        "发售", "上线", "更新", "版本", "价格", "售价", "时间", "日期", "活动",
+        "内容", "细节", "进展", "情况", "原因", "结果", "相关", "报道", "分析",
+        "评测", "攻略", "指南", "汇总", "盘点", "新作", "争议", "后续", "事件",
+        "关注", "变化", "优先", "跟进", "重要", "发售时间", "发售日期", "官网",
+        "最新消息", "最新动态", "实机", "演示", "实测", "首席执行官", "总裁",
+        "董事长", "创始人", "高管", "负责人", "为什么", "什么", "怎么", "如何",
+        "哪些", "是否", "已经", "目前", "现在", "今天", "昨日", "日前", "以及",
+        "还有", "不再是", "不再", "不是", "这个", "那个"
+    };
+    return s;
+}
+
+static bool generic_entity_word(const std::string& raw) {
+    std::string s = lower_ascii(trim(raw));
+    if (s.empty()) return true;
+    if (headline_stop_words().count(s) || query_template_words().count(s) ||
+        zh_generic_words().count(s))
+        return true;
+    static const std::set<std::string> extra = {
+        "direct", "director", "editor", "staff", "team", "teams", "company",
+        "companies", "industry", "market", "global", "world", "china", "japan",
+        "us", "uk", "day", "days", "week", "month", "year"
+    };
+    return extra.count(s) > 0;
+}
+
+// 标题核心里的泛词过滤。“direct/day”不在此列：
+// “Nintendo Pikmin Day Direct”里它们是事件本身，不是套话。
+static bool generic_headline_word(const std::string& raw) {
+    std::string s = lower_ascii(trim(raw));
+    if (s.empty()) return true;
+    if (s == "day" || s == "days" || s == "direct") return false;
+    return headline_stop_words().count(s) || query_template_words().count(s);
+}
+
+// 本轮事件的“主语”。标题常写成“媒体均分超《原神》：《影之刃零》能走多远”，
+// 第一个品牌只是对比对象，不能拿它的官网去搜本轮事件。
+static std::string event_primary_entity(const std::string& angle, const json& entities) {
+    struct Cand { std::string text; size_t pos; };
+    std::vector<Cand> cands;
+    std::string low = lower_ascii(angle);
+    auto add = [&](const std::string& raw, size_t pos) {
+        std::string s = trim(raw);
+        if (s.size() < 2 || pos == std::string::npos || pos >= angle.size()) return;
+        if (generic_entity_word(s)) return;
+        cands.push_back({ s, pos });
+    };
+    if (entities.is_array()) {
+        for (auto& e : entities) {
+            if (!e.is_string()) continue;
+            std::string s = trim(e.get<std::string>());
+            add(s, low.find(lower_ascii(s)));
+        }
+    }
+    auto add_quoted = [&](const char* open, const char* close) {
+        size_t olen = std::strlen(open), clen = std::strlen(close);
+        size_t a = angle.find(open);
+        while (a != std::string::npos) {
+            size_t cs = a + olen;
+            size_t b = angle.find(close, cs);
+            if (b == std::string::npos) break;
+            add(angle.substr(cs, b - cs), cs);
+            a = angle.find(open, b + clen);
+        }
+    };
+    add_quoted("《", "》");
+    add_quoted("“", "”");
+    add_quoted("「", "」");
+    if (cands.empty()) return "";
+    // 有冒号时，冒号后的主句才是标题真正在讲的对象。
+    size_t c1 = angle.rfind("："), c2 = angle.rfind(":");
+    size_t cut = std::max(c1 == std::string::npos ? 0 : c1 + 3,
+                          c2 == std::string::npos ? 0 : c2 + 1);
+    std::vector<Cand> after;
+    if (cut > 0)
+        for (auto& c : cands)
+            if (c.pos >= cut) after.push_back(c);
+    const std::vector<Cand>& pool = after.empty() ? cands : after;
+    std::string best;
+    size_t best_pos = std::string::npos;
+    for (auto& c : pool) {
+        if (mention_is_comparison(angle, c.pos)) continue;
+        if (c.pos < best_pos) { best_pos = c.pos; best = c.text; }
+    }
+    return best;
+}
+
+// 主语是否能对上一个官网。判断不了（角度里没有专名）时不额外限制；
+// 有专名但都只是对比对象时，官网归属同样不可信。
+static bool event_primary_has_official(const std::string& angle, const json& entities) {
+    std::string primary = event_primary_entity(angle, entities);
+    if (primary.empty()) return !first_brand_is_comparison(angle);
+    return !first_party_domain_for_entities({ primary }).empty();
+}
+
+// 事件名只有一个品牌（原神、米哈游、duo 原神）时，它没有“本轮具体事件”
+// 的约束。这时再发“官方/公告/发售时间/价格”只会召回官网首页、法务页
+// 和旧攻略，对“最近发生了什么”没有帮助。
+static bool core_is_single_brand(const std::string& core) {
+    return text_is_brand_only(core);
+}
+
+// 没有品牌映射的纯中文作品名（“篮球少女”）在搜索里会和现实事物混淆：
+// 不加“二游/游戏”限定，会搜到女子篮球赛、漫画和球鞋。已知品牌
+// （原神、鸣潮）和带型号的名字不受影响。
+static bool generic_game_title(const std::string& core) {
+    if (core.empty() || !has_cjk(core)) return false;
+    for (unsigned char c : core)
+        if (c < 0x80) return false;
+    if (text_is_brand_only(core)) return false;
+    if (!first_party_domain_for_text(core).empty()) return false;
+    return true;
+}
+
+// 一条查询如果去掉泛词、模板词和纯数字后什么都不剩，就是垃圾查询。
+// 例如 “CEO official announcement”“1000 release date”“surprise reveals”。
+static bool query_is_junk(const std::string& q_in) {
+    std::string q = lower_ascii(trim(q_in));
+    if (q.empty()) return true;
+    if (q.compare(0, 5, "site:") == 0) {
+        size_t e = q.find_first_of(" \t", 5);
+        if (e == std::string::npos) return true;
+        q = trim(q.substr(e + 1));
+        if (q.empty()) return true;
+    }
+    for (auto& w : zh_generic_words()) q = replace_all(q, w, " ");
+
+    int ascii_chars = 0, cjk_chars = 0;
+    for (size_t i = 0; i < q.size();) {
+        unsigned char c = (unsigned char)q[i];
+        if (c < 0x80) {
+            if (!std::isalnum(c)) { i++; continue; }
+            size_t j = i;
+            while (j < q.size() && (unsigned char)q[j] < 0x80 &&
+                   std::isalnum((unsigned char)q[j])) j++;
+            std::string w = q.substr(i, j - i);
+            i = j;
+            bool digits_only = true;
+            for (unsigned char ch : w)
+                if (ch < '0' || ch > '9') { digits_only = false; break; }
+            if (digits_only) continue;
+            if (headline_stop_words().count(w) || query_template_words().count(w)) continue;
+            if (w == "ea" || w == "t2") ascii_chars += 3;
+            else ascii_chars += (int)w.size();
+            continue;
+        }
+        size_t n = (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        if (i + n > q.size()) n = 1;
+        std::string ch = q.substr(i, n);
+        if (han_char(ch)) cjk_chars++;
+        i += n;
+    }
+    return cjk_chars < 2 && ascii_chars < 3;
+}
+
+static bool core_usable(const std::string& core) {
+    return !core.empty() && !query_is_junk(core);
+}
+
+// 标题里的书名号、间隔号和全角逗号不是搜索词。角度原句直接发给搜索引擎
+// 常被整句当成一个短语，返回 0 条（“米哈游《崩坏 3》爱莉希雅 · 霁月婵娟…
+// 开售，499 元”）。把标点换成空格，合并空白后再搜。
+static std::string searchable_text(const std::string& s_in) {
+    std::string s = trim(s_in);
+    if (s.empty()) return s;
+    static const std::set<std::string> punct = {
+        "《", "》", "“", "”", "「", "」", "【", "】", "〈", "〉",
+        "，", "。", "；", "：", "！", "？", "、", "（", "）",
+        "·", "—", "…", "～", "｜", "\n", "\t", "\r"
+    };
+    std::string out;
+    for (auto& ch : utf8_chars(s)) {
+        if (punct.count(ch) || (ch.size() == 1 && std::isspace((unsigned char)ch[0])))
+            out += ' ';
+        else
+            out += ch;
+    }
+    // 合并连续空格（中文之间通常不需要空格，但保留一个更容易被分词）。
+    std::string cleaned;
+    bool space = false;
+    for (unsigned char c : out) {
+        if (c == ' ') { space = true; continue; }
+        if (space && !cleaned.empty()) cleaned += ' ';
+        space = false;
+        cleaned += (char)c;
+    }
+    return trim(cleaned);
+}
+
+// 查询去重只看检索信号：空格、书名号、间隔号和全角标点不改变查询语义。
+// 角度原句“策略肉鸽游戏《天外来袭》定档11.26发售”和清洗后的版本以前会
+// 各占一条检索配额，实际搜的是同一件事。
+static std::string query_identity(const std::string& q_in) {
+    static const std::set<std::string> punct = {
+        "《", "》", "“", "”", "「", "」", "【", "】", "〈", "〉",
+        "，", "。", "；", "：", "！", "？", "、", "（", "）",
+        "·", "—", "…", "～", "｜"
+    };
+    std::string out;
+    for (auto& ch : utf8_chars(trim(q_in))) {
+        if (ch.size() == 1) {
+            unsigned char c = (unsigned char)ch[0];
+            if (std::isspace(c) || std::ispunct(c)) continue;
+            out += (char)std::tolower(c);
+            continue;
+        }
+        if (punct.count(ch)) continue;
+        out += ch;
+    }
+    return out;
 }
 
 // 页面身份：去掉协议、www、查询串和尾斜杠，用来把视频候选和抓到的页面
@@ -75,8 +388,43 @@ static std::string deep_event_core(const std::string& angle_in, const json& enti
         std::string s = trim(angle.substr(a + open.size(), b - a - open.size()));
         return utf8_chars(s).size() <= 40 ? s : "";
     };
-    for (const auto& q : {inside("《", "》"), inside("“", "”"), inside("「", "」")})
-        if (!q.empty()) return q;
+    // 《》里是作品/活动名，本身就是事件主语。以前它和“脑机梦”这类引号
+    // 比喻共用一段锚点逻辑，模型把“定档11.26”拆成实体后，核心会变成
+    // “11.26 天外来袭”——日期反而成了检索主语，召回到同一天的蔬菜价格页。
+    std::string title = inside("《", "》");
+    if (!title.empty()) return title;
+    for (const auto& q : {inside("“", "”"), inside("「", "」")}) {
+        if (q.empty()) continue;
+        // “脑机梦”“会呼吸”这类引号里的比喻/口号不是完整事件名。角度里
+        // 还点名了米哈游/库洛时，把主体和引号片段拼起来，避免只搜一个
+        // 没有主语的抽象词。
+        if (!text_has_digit(q) && !text_has_latin(q) && utf8_chars(q).size() <= 10) {
+            std::string anchor;
+            std::string low_q = lower_ascii(q);
+            std::string low_angle = lower_ascii(angle);
+            if (entities.is_array()) {
+                for (auto& e : entities) {
+                    if (!e.is_string()) continue;
+                    std::string ent = trim(e.get<std::string>());
+                    if (ent.size() < 2 || generic_entity_word(ent)) continue;
+                    // 纯数字/日期实体（11.26、2026）不是主语，拼上去只会
+                    // 把“11.26”带进每一条查询。
+                    bool numeric_only = true;
+                    for (unsigned char c : ent)
+                        if (!std::isdigit(c) && c != '.' && c != '%') { numeric_only = false; break; }
+                    if (numeric_only) continue;
+                    if (lower_ascii(ent) == low_q) continue;
+                    if (low_angle.find(lower_ascii(ent)) == std::string::npos) continue;
+                    anchor = ent;
+                    break;
+                }
+            }
+            if (!anchor.empty()) return anchor + " " + q;
+        }
+        // 没有主语的引号短语多半是比喻/口号（“秽土转生”“脑机梦”），
+        // 不能单独当事件核心去搜，否则会搜到同词的动漫/游戏内容。
+        // 交给后面的实体抽取；抽不到就让调用方用完整角度。
+    }
 
     struct Word { std::string s; size_t pos = 0; bool cap = false; bool conn = false; };
     std::vector<Word> words;
@@ -93,7 +441,20 @@ static std::string deep_event_core(const std::string& angle_in, const json& enti
         Word w;
         w.s = angle.substr(i, j - i);
         w.pos = i;
-        w.cap = std::isalpha((unsigned char)w.s[0]) && std::isupper((unsigned char)w.s[0]);
+        // 标题里的助动词缩写会把作品名拆坏：“WoW: Forever'll have…” 里
+        // “Forever'll” 其实是作品名 WoW: Forever + will 的缩写。
+        {
+            std::string low_s = lower_ascii(w.s);
+            for (const char* suf : { "'ll", "'re", "'ve", "'d" }) {
+                size_t n = strlen(suf);
+                if (low_s.size() > n && low_s.compare(low_s.size() - n, n, suf) == 0) {
+                    w.s = w.s.substr(0, w.s.size() - n);
+                    break;
+                }
+            }
+        }
+        w.cap = !w.s.empty() && std::isalpha((unsigned char)w.s[0]) &&
+                std::isupper((unsigned char)w.s[0]);
         std::string low = lower_ascii(w.s);
         w.conn = low == "of" || low == "the" || low == "and" || low == "for" ||
                  low == "to" || low == "in" || low == "on" || low == "with" || low == "vs";
@@ -132,17 +493,85 @@ static std::string deep_event_core(const std::string& angle_in, const json& enti
         return out;
     };
     if (!best.empty()) {
-        std::string core = join_words(best);
+        // 全大写标题（Nintendo Reveals Surprise Pikmin Day Direct）先剔除
+        // reveals/surprise 这类动词和套话。只留下一个词时保留原短语，
+        // 避免把 “New World” 削成 “World”。
+        std::vector<Word> kept;
+        for (auto& w : best) {
+            if (w.conn) {
+                if (!kept.empty()) kept.push_back(w);
+                continue;
+            }
+            if (generic_headline_word(w.s)) continue;
+            kept.push_back(w);
+        }
+        while (!kept.empty() && kept.back().conn) kept.pop_back();
+        while (!kept.empty() && kept.front().conn) kept.erase(kept.begin());
+        int kept_content = 0;
+        for (auto& w : kept)
+            if (!w.conn) kept_content++;
+        std::vector<Word> chosen = kept_content >= 2 ? kept : best;
+
+        std::string core = join_words(chosen);
+        // “FPS Selaco”“RPG 星之海”：类型缩写不是作品名，留在核心开头会
+        // 拼出 “FPS Selaco official” 这种 0 结果查询。只在后面还有真专名
+        // 时去掉；核心本身就叫 “FPS” 的极端情况保持原样。
+        {
+            static const std::set<std::string> genre = {
+                "fps", "rpg", "mmo", "mmorpg", "arpg", "jrpg", "roguelike",
+                "roguelite", "dlc", "tps"
+            };
+            if (chosen.size() > 1 && genre.count(lower_ascii(chosen[0].s))) {
+                std::vector<Word> rest(chosen.begin() + 1, chosen.end());
+                if (!rest.empty()) core = join_words(rest);
+            }
+        }
         // “Apple announces American Manufacturing Program…”：把句首公司名带上，
         // 但 “New/How/Why” 这类标题套话不加。
         static const std::set<std::string> skip_first = {
             "new", "how", "why", "what", "when", "where", "the", "this", "that",
-            "these", "those", "top", "best", "here", "inside"
+            "these", "those", "top", "best", "here", "inside",
+            // 句首主语代词/缩写不是专名：“I'm glad that WoW: Forever…”
+            // 以前把 I'm 当前缀拼成了 “I'm WoW Forever'll”。
+            "i", "i'm", "i've", "i'd", "i'll", "we", "we're", "we've",
+            "you", "you're", "you've", "it's", "they", "they're", "he", "she"
         };
-        if (!words.empty() && words[0].cap && lower_ascii(words[0].s) != lower_ascii(best[0].s) &&
-            !skip_first.count(lower_ascii(words[0].s)) && words[0].pos < best[0].pos)
+        if (!words.empty() && words[0].cap && !chosen.empty() &&
+            lower_ascii(words[0].s) != lower_ascii(chosen[0].s) &&
+            !skip_first.count(lower_ascii(words[0].s)) &&
+            !generic_headline_word(words[0].s) && words[0].pos < chosen[0].pos)
             core = words[0].s + " " + core;
-        if (utf8_chars(core).size() <= 50) return core;
+        // 句首单个大写词（“Footage of a Persona 1 remake…”）往往只是
+        // 英文句子的首字母大写，不是专名。后面还有真专名时，交给下面的
+        // 实体回退去拿 Persona，避免整轮查询只剩 “footage leak”。
+        bool sentence_start_junk = false;
+        if (chosen.size() == 1 && chosen[0].pos == 0 &&
+            first_party_domain_for_entities({ chosen[0].s }).empty() &&
+            entities.is_array()) {
+            std::string low_angle = lower_ascii(angle);
+            for (auto& e : entities) {
+                if (!e.is_string()) continue;
+                std::string s = trim(e.get<std::string>());
+                if (s.size() < 2 || generic_entity_word(s)) continue;
+                size_t p = low_angle.find(lower_ascii(s));
+                if (p != std::string::npos && p > 0) { sentence_start_junk = true; break; }
+            }
+        }
+        // “黑鲨凤鸣头戴式游戏耳机 Ultra 发布”里 Ultra 只是产品后缀，不是
+        // 事件名。单独拿它当核心会拼出 “Ultra price”“Ultra 52” 这种什么都
+        // 查不到的查询，还会把价格当成版本号。中文标题交给实体回退。
+        static const std::set<std::string> product_suffix = {
+            "ultra", "pro", "max", "plus", "lite", "mini", "air", "neo",
+            "se", "turbo", "premium", "deluxe", "edition", "series"
+        };
+        bool cjk_title = false;
+        for (unsigned char c : angle)
+            if (c >= 0x80) { cjk_title = true; break; }
+        bool suffix_only = cjk_title && chosen.size() == 1 &&
+                           product_suffix.count(lower_ascii(core)) > 0;
+        if (!sentence_start_junk && !suffix_only && core_usable(core) &&
+            utf8_chars(core).size() <= 50)
+            return core;
     }
 
     // 全小写标题/中文标题：只用角度里真实出现过的实体，按出现位置排。
@@ -153,7 +582,14 @@ static std::string deep_event_core(const std::string& angle_in, const json& enti
         for (auto& e : entities) {
             if (!e.is_string()) continue;
             std::string s = trim(e.get<std::string>());
-            if (s.size() < 2) continue;
+            if (s.size() < 2 || generic_entity_word(s)) continue;
+            bool numeric_only = true;
+            for (unsigned char c : s)
+                if (!std::isdigit(c) && c != '.' && c != '%') {
+                    numeric_only = false;
+                    break;
+                }
+            if (numeric_only) continue;
             size_t p = low_angle.find(lower_ascii(s));
             if (p != std::string::npos) picked.push_back({ s, p });
         }
@@ -169,6 +605,38 @@ static std::string deep_event_core(const std::string& angle_in, const json& enti
     }
     if (!core.empty() && utf8_chars(core).size() <= 50) return core;
     return "";
+}
+
+// 点号数字是日期还是版本号，看紧邻上下文：“定档11.26发售”是日期，
+// “2.5 版本”“更新 2.5”是版本号。只靠 1-12 / 1-31 的范围判断会把
+// 2.5 当成 2 月 5 日，所以必须看“定档/发售/版本”这些词。
+static bool dotted_number_is_date(const std::string& text, size_t i, size_t j, int dots) {
+    if (dots != 1) return false;
+    auto cue_after = [&](std::initializer_list<const char*> cues) {
+        size_t a = j;
+        while (a < text.size() && (unsigned char)text[a] == ' ') a++;
+        for (const char* cue : cues) {
+            size_t n = strlen(cue);
+            if (a + n <= text.size() && text.compare(a, n, cue) == 0) return true;
+        }
+        return false;
+    };
+    auto cue_before = [&](std::initializer_list<const char*> cues) {
+        size_t b = i;
+        while (b > 0 && (unsigned char)text[b - 1] == ' ') b--;
+        for (const char* cue : cues) {
+            size_t n = strlen(cue);
+            if (b >= n && text.compare(b - n, n, cue) == 0) return true;
+        }
+        return false;
+    };
+    // “2.5 版本”“更新 2.5”明确是版本号，优先于前面的“发布/上线”。
+    if (cue_after({ "版本", "更新", "版", "补丁" })) return false;
+    if (cue_after({ "发售", "上市", "开售", "预售" })) return true;
+    if (cue_before({ "定档", "定于", "将于", "日期", "截至", "截止",
+                     "发售", "上市", "开售", "预售", "于", "在" }))
+        return true;
+    return false;
 }
 
 // 从事件角度里抽出适合拼进视频检索的版本号/型号：优先带小数点的版本
@@ -197,13 +665,79 @@ static std::string event_version_token(const std::string& angle) {
             int y = std::atoi(num.c_str());
             year_like = y >= 1900 && y <= 2035;
         }
-        if (!year_like) {
+        // “定档11.26发售”里的 11.26 是日期，不是版本号；拼进视频检索
+        // 只会得到同日期的天气/菜价视频。
+        bool date_like = dotted_number_is_date(angle, i, j, dots);
+        // “183款国产游戏”里的 183 是数量，不是版本号。当成版本号会生成
+        // “作品名 183” 这种查不到任何东西的查询，还会把缺口写成“版本未确认”。
+        size_t after = j;
+        while (after < angle.size() && angle[after] == ' ') after++;
+        static const char* units[] = { "款", "个", "家", "部", "名", "位",
+                                       "种", "项", "条", "起", "次", "批", "期", "届",
+                                       "万", "亿", "千", "百", "元", "块", "美元", "港元",
+                                       "日元", "欧元", "天", "小时", "分钟", "秒", "米",
+                                       "克", "斤", "寸", "首" };
+        for (const char* u : units)
+            if (angle.compare(after, strlen(u), u) == 0) { date_like = true; break; }
+        // “-52dB 降噪”“5000mAh”“165Hz”里的数字是规格参数，不是版本号。
+        std::string tail = lower_ascii(angle.substr(after, 6));
+        static const char* tech_units[] = { "db", "hz", "khz", "mah", "mm", "cm",
+                                            "kg", "gb", "tb", "mb", "fps", "ml",
+                                            "inch", "w", "g" };
+        for (const char* u : tech_units)
+            if (tail.compare(0, strlen(u), u) == 0) { date_like = true; break; }
+        if (!year_like && !date_like) {
             if (dots > 0 && dotted.empty()) dotted = num;
             else if (dots == 0 && num.size() >= 3 && plain.empty()) plain = num;
         }
         i = std::max(j, i + 1);
     }
     return !dotted.empty() ? dotted : plain;
+}
+
+// 常见二游/厂商的官方英文名。本地小模型常把“终末地”翻成 “Final Land”，
+// 英文查询直接 0 条；这些名字有确定写法，不该交给模型猜。
+static std::string known_english_name(const std::string& text) {
+    struct Alias { const char* zh; const char* en; };
+    static const Alias aliases[] = {
+        {"终末地", "Arknights Endfield"},
+        {"星穹铁道", "Honkai Star Rail"},
+        {"崩坏3", "Honkai Impact 3rd"},
+        {"崩坏 3", "Honkai Impact 3rd"},
+        {"原神", "Genshin Impact"},
+        {"绝区零", "Zenless Zone Zero"},
+        {"未定事件簿", "Tears of Themis"},
+        {"鸣潮", "Wuthering Waves"},
+        {"白银之城", "Silver Palace"},
+        {"乐元素", "Elementa"},
+        {"战双帕弥什", "Punishing: Gray Raven"},
+        {"深空之眼", "Aether Gazer"},
+        {"少女前线", "Girls' Frontline"},
+        {"少前", "Girls' Frontline"},
+        {"碧蓝航线", "Azur Lane"},
+        {"明日方舟", "Arknights"},
+        {"无限暖暖", "Infinity Nikki"},
+        {"恋与深空", "Love and Deepspace"},
+        {"特殊行动：一线生机", "Spec Ops: The Line"},
+        {"特殊行动", "Spec Ops: The Line"},
+        {"米哈游", "HoYoverse"},
+        {"鹰角", "Hypergryph"},
+        {"库洛", "Kuro Games"}
+    };
+    std::string low = lower_ascii(text);
+    std::set<std::string> seen;
+    std::string out;
+    bool has_endfield = low.find("终末地") != std::string::npos;
+    for (const auto& a : aliases) {
+        // “明日方舟：终末地”是同一款游戏，不要拼成 Arknights Arknights Endfield。
+        if (has_endfield && std::string(a.zh) == "明日方舟") continue;
+        if (low.find(lower_ascii(a.zh)) == std::string::npos) continue;
+        if (!seen.insert(lower_ascii(a.en)).second) continue;
+        if (!out.empty()) out += " ";
+        out += a.en;
+    }
+    // 只认识一段名字时才替代模型翻译；长句里混着不认识的中文，交给模型。
+    return out.empty() ? "" : out;
 }
 
 // 从标题里抽真正有检索价值的数字：容量、价格、百分比、型号数字。
@@ -243,8 +777,21 @@ static std::vector<std::string> deep_key_numbers(const std::string& text) {
         // 纯年份不是事件关键词；但“18 Pro”“300 GB”“50%”都保留。
         bool year_like = num.size() == 4 && dots == 0 &&
                          (num.compare(0, 2, "19") == 0 || num.compare(0, 2, "20") == 0);
+        // 日期碎片（“12 月 1 日”“11 月”）单独拼进事件查询只会 0 结果。
+        size_t after_num = j;
+        while (after_num < text.size() && (unsigned char)text[after_num] == ' ') after_num++;
+        std::string next3 = text.substr(after_num, 3);
+        size_t before_num = i;
+        while (before_num > 0 && (unsigned char)text[before_num - 1] == ' ') before_num--;
+        bool date_frag = next3 == "月" || next3 == "日" || next3 == "号" ||
+                         next3 == "年" ||
+                         (before_num >= 3 && text.compare(before_num - 3, 3, "月") == 0);
+        // “定档11.26发售”里的点号日期不是版本号。它单独拼进查询只会命中
+        // “11月26日蔬菜价格”这类同日期但完全不同的事件。
+        bool dotted_date = dotted_number_is_date(text, i, j, dots);
         std::string key = lower_ascii(num);
-        if (!year_like && num.size() >= 2 && seen.insert(key).second) out.push_back(num);
+        if (!year_like && !date_frag && !dotted_date && num.size() >= 2 && seen.insert(key).second)
+            out.push_back(num);
         if (out.size() >= 3) break;
         i = std::max(end, i + 1);
     }
@@ -295,6 +842,17 @@ static json parse_json_or(const std::string& s, json fallback) {
     return j.is_discarded() ? fallback : j;
 }
 
+// 定时探索失败后的退避时间。失败不会推进 last_run_at（下一轮还要重试），
+// 如果不额外记一个时间点，调度器 60 秒后就会再跑一遍，形成重试风暴。
+static const long long kDirectionRetrySeconds = 30 * 60;
+
+static void set_direction_retry(Store& store, const DirectionRow& d, long long seconds) {
+    json mem = parse_json_or(d.memory_json, json::object());
+    if (!mem.is_object()) mem = json::object();
+    mem["retry_after_epoch"] = now_epoch() + std::max(1LL, seconds);
+    store.set_direction_memory(d.id, mem.dump());
+}
+
 // ================= 实体 / 日期 =================
 // 同一字符连续出现 3 次以上（“娇娇娇娇娇”“呜呜呜”）多半是玩梗、拟声或
 // 标题效果，不是专名。曾把这种引号片段当成事件键，搜出一堆小说和漫画。
@@ -318,7 +876,8 @@ json extract_entities(const std::string& text) {
         "are", "its", "their", "his", "her", "they", "you", "our", "not", "but", "also",
         "after", "before", "when", "where", "which", "who", "what", "why", "how", "than",
         "then", "into", "over", "under", "more", "most", "some", "any", "all", "may",
-        "can", "one", "two", "three", "first", "last", "next", "week", "month", "year",
+        "can", "one", "two", "three", "first", "second", "third", "fourth",
+        "last", "next", "week", "month", "year", "officially",
         "today", "yesterday", "tomorrow", "report", "reports", "reported", "according"
     };
     std::set<std::string> out;
@@ -948,6 +1507,165 @@ static std::vector<std::string> direction_intent_terms(const DirectionRow& d) {
     return out;
 }
 
+// 去掉实体两端的书名号、引号和标点，避免把 “《崩坏 3》” 当成两个不同实体。
+static std::string clean_entity_token(std::string s) {
+    s = trim(s);
+    static const char* marks[] = {
+        "《", "》", "“", "”", "「", "」", "【", "】", "（", "）", "(", ")", ",",
+        "，", "。", "、", "：", ":", "；", ";", "|", "｜"
+    };
+    bool changed = true;
+    while (changed && !s.empty()) {
+        changed = false;
+        for (const char* m : marks) {
+            std::string mark = m;
+            if (s.compare(0, mark.size(), mark) == 0) {
+                s.erase(0, mark.size());
+                changed = true;
+            }
+            if (s.size() >= mark.size() &&
+                s.compare(s.size() - mark.size(), mark.size(), mark) == 0) {
+                s.erase(s.size() - mark.size());
+                changed = true;
+            }
+        }
+        s = trim(s);
+    }
+    return s;
+}
+
+static bool valid_entity_token(const std::string& raw) {
+    std::string s = clean_entity_token(raw);
+    if (s.size() < 2 || utf8_chars(s).size() > 24) return false;
+    if (generic_entity_word(s)) return false;
+    bool numeric_only = true;
+    for (unsigned char c : s)
+        if (!std::isdigit(c) && c != '.' && c != '%' && c != '+' && c != '-') {
+            numeric_only = false;
+            break;
+        }
+    if (numeric_only) return false;
+    if (!has_cjk(s)) {
+        if (s.size() < 3) return false;
+        bool alpha = false;
+        for (unsigned char c : s)
+            if (std::isalpha(c)) { alpha = true; break; }
+        if (!alpha) return false;
+    }
+    return true;
+}
+
+static std::string strip_org_noise(std::string s) {
+    static const char* lead[] = {
+        "不再是", "不再", "不是", "曾是", "曾任", "现任", "前任", "作为", "这家", "那家"
+    };
+    for (const char* p : lead) {
+        std::string t = p;
+        if (s.compare(0, t.size(), t) == 0) {
+            s.erase(0, t.size());
+            break;
+        }
+    }
+    static const char* tail[] = { "公司", "集团", "平台", "工作室", "团队" };
+    for (const char* p : tail) {
+        std::string t = p;
+        if (s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0) {
+            s.erase(s.size() - t.size());
+            break;
+        }
+    }
+    return trim(s);
+}
+
+// “苹果CEO的库克”“米哈游CEO大伟哥”：职务词前后常藏着公司名/人名。
+// 抽取时只保留紧邻职务的 2~8 个汉字，不把整句中文当实体。
+static void add_role_entities(const std::string& angle, std::vector<std::string>& out) {
+    std::string low = lower_ascii(angle);
+    static const char* roles[] = {
+        "ceo", "首席执行官", "总裁", "董事长", "创始人", "高管", "负责人"
+    };
+    for (const char* role : roles) {
+        std::string r = role;
+        size_t pos = low.find(r);
+        if (pos == std::string::npos) continue;
+        // 职务前的公司名。
+        {
+            auto chars = utf8_chars(angle.substr(0, pos));
+            std::string run;
+            for (int i = (int)chars.size() - 1; i >= 0; --i) {
+                if (!han_char(chars[i])) break;
+                run = chars[i] + run;
+                if (utf8_chars(run).size() >= 8) break;
+            }
+            run = strip_org_noise(run);
+            auto rc = utf8_chars(run);
+            if (rc.size() >= 2 && rc.size() <= 8) out.push_back(run);
+        }
+        // 职务后的“的 + 人名”。
+        size_t after = pos + r.size();
+        std::string rest = angle.substr(after);
+        std::string low_rest = lower_ascii(rest);
+        size_t de = low_rest.find("的");
+        if (de != std::string::npos && de <= 6) {
+            auto chars = utf8_chars(rest.substr(de + 3));
+            std::string name;
+            for (auto& ch : chars) {
+                if (!han_char(ch)) break;
+                name += ch;
+                if (utf8_chars(name).size() >= 4) break;
+            }
+            auto nc = utf8_chars(name);
+            if (nc.size() >= 2 && nc.size() <= 4) out.push_back(name);
+        }
+    }
+}
+
+// 规划器给出的实体经常只是 ceo / 1000 / reveals 这类词；把角度里真正出现
+// 的方向锚点、职务前后的专名补进来，后续事件核心和视频检索才有主语。
+static json enrich_plan_entities(const std::string& angle, const json& existing,
+                                 const DirectionRow& d, const json& keywords) {
+    std::vector<std::string> ordered;
+    std::set<std::string> seen;
+    auto add = [&](const std::string& raw) {
+        std::string s = clean_entity_token(raw);
+        if (!valid_entity_token(s)) return;
+        std::string low = lower_ascii(s);
+        if (!seen.insert(low).second) return;
+        ordered.push_back(s);
+    };
+    auto add_if_in_angle = [&](const std::string& raw) {
+        std::string s = clean_entity_token(raw);
+        if (s.empty()) return;
+        if (lower_ascii(angle).find(lower_ascii(s)) == std::string::npos) return;
+        add(s);
+    };
+
+    if (existing.is_array())
+        for (auto& e : existing)
+            if (e.is_string()) add(e.get<std::string>());
+    if (!angle.empty()) {
+        json ae = extract_entities(angle);
+        if (ae.is_array())
+            for (auto& e : ae)
+                if (e.is_string()) add(e.get<std::string>());
+        std::vector<std::string> role_ents;
+        add_role_entities(angle, role_ents);
+        for (auto& e : role_ents) add(e);
+    }
+    for (auto& t : direction_intent_terms(d)) add_if_in_angle(t);
+    if (keywords.is_array())
+        for (auto& k : keywords)
+            if (k.is_string()) add_if_in_angle(k.get<std::string>());
+
+    json arr = json::array();
+    int n = 0;
+    for (auto& e : ordered) {
+        if (n++ >= 8) break;
+        arr.push_back(e);
+    }
+    return arr;
+}
+
 // 标题里的主题词是“主语”还是“顺带一提”。中文标题通常把主语放在最前面：
 // “苹果 iPhone Duo 内屏玩《原神》…”讲的是手机，不是二游；把后半句的
 // 作品名当成本方向条目，正是用户抱怨的“查了半天都是没碰边的消息”。
@@ -1039,7 +1757,6 @@ static int feed_item_score(const DirectionRow& d, const ItemRow& it,
     return s;
 }
 
-static bool url_looks_article(const std::string& url);
 
 static std::vector<ItemRow> pick_feed_items(const DirectionRow& d, const std::vector<ItemRow>& feed,
                                             const json& keywords, const json& ents,
@@ -1051,7 +1768,7 @@ static std::vector<ItemRow> pick_feed_items(const DirectionRow& d, const std::ve
     for (auto& it : feed) {
         if (it.link.empty() || !starts_with(it.link, "http")) continue;
         if (seen_urls.count(it.link)) continue;
-        if (!url_looks_article(it.link)) continue;
+        if (!url_looks_article_clean(it.link)) continue;
         int s = feed_item_score(d, it, keywords, ents, angle);
         if (s < 7) continue;
         cands.push_back({ &it, s });
@@ -1097,7 +1814,12 @@ static bool title_low_value(const DirectionRow& d, const std::string& title) {
     for (size_t p = 0; (p = title.find("；", p)) != std::string::npos; p += 3)
         if (++semis >= 2) return true;
     if (has_any(t, { "本周", "周报", "早报", "晚报", "日报", "盘点", "汇总", "大事件",
-                     "速览", "合集", "一周", "周末", "what we've been playing", "what are we all playing",
+                     "速览", "合集", "一周", "周末",
+                     // 观点/复盘标题不是“发生了什么”，选成角度后只能搜到
+                     // 同词的动漫或旧闻（“暴死的二游们，想靠单机‘秽土转生’”）。
+                     "暴死", "秽土转生", "想靠", "何去何从", "还有救", "出路在哪",
+                     "意味着什么", "怎么看", "复盘", "杂谈", "聊聊", "谈谈",
+                     "what we've been playing", "what are we all playing",
                      "this week", "roundup", "weekend", "talking point", "can you guess",
                      "years ago", "feature:", "review roundup", "buying guide", "how to ",
                      "best deals", "deals", "discount", "price drop", "save 50%", "for less than",
@@ -1110,7 +1832,9 @@ static bool title_low_value(const DirectionRow& d, const std::string& title) {
         return true;
     // 明显是导购/硬件/影视内容，不是游戏事件。
     std::string hay = lower_ascii(d.name + " " + d.keywords_json);
-    bool game_dir = hay.find("游戏") != std::string::npos || hay.find("game") != std::string::npos;
+    // “二游”本身不含“游戏”两个字，以前这里判成非游戏方向，财富榜过滤
+    // 和动漫/导购过滤都不会生效。
+    bool game_dir = has_any(hay, { "游戏", "game", "二游", "手游", "端游", "单机", "主机" });
     if (game_dir) {
         if (has_any(t, { "anime", "manga", "movie", "film", "tv series", "box office", "oscar",
                          "cameo", "jigsaw", "puzzle", "headphones", "earbuds", "glasses", "oled tv",
@@ -1121,6 +1845,11 @@ static bool title_low_value(const DirectionRow& d, const std::string& title) {
                          "memoir", "biography", "cookbook", "poetry" }))
             return true;
         if (t.find("avengers") != std::string::npos && t.find("game") == std::string::npos)
+            return true;
+        // 财富榜/首富新闻只在标题里顺带提到游戏公司（“胡润百富榜…米哈游
+        // 三巨头身价大涨”），主体是张一鸣/马化腾，不是游戏事件。以前会
+        // 把它选成本轮角度，整轮搜回来的都是首富新闻。
+        if (has_any(t, { "胡润", "百富榜", "富豪榜", "财富榜", "福布斯", "首富", "身价" }))
             return true;
         // 纯商品价格标题
         if (t.find('$') != std::string::npos && has_any(t, { "off", "drop", "deal", "price", "save" }))
@@ -1184,30 +1913,6 @@ struct EventCluster {
 };
 
 // 信息源里常混着频道页/列表页（例如 miyoushe.com/ys），它们不是具体事件。
-static bool url_looks_article(const std::string& url) {
-    size_t scheme = url.find("://");
-    if (scheme == std::string::npos) return false;
-    size_t host_end = url.find('/', scheme + 3);
-    if (host_end == std::string::npos) return false;
-    std::string path = url.substr(host_end);
-    size_t stop = path.find_first_of("?#");
-    if (stop != std::string::npos) path = path.substr(0, stop);
-    std::vector<std::string> segs;
-    for (auto& s : split(path, '/'))
-        if (!s.empty()) segs.push_back(s);
-    if (segs.empty()) return false;
-    std::string last = lower_ascii(segs.back());
-    static const std::set<std::string> generic = {
-        "news", "index", "home", "latest", "articles", "article", "topics", "topic",
-        "games", "game", "ys", "zh", "en", "cn", "feed", "rss", "list", "channel"
-    };
-    if (generic.count(last)) return false;
-    if (segs.size() == 1 && last.size() < 8 && last.find('-') == std::string::npos &&
-        last.find_first_of("0123456789") == std::string::npos)
-        return false;
-    return true;
-}
-
 static std::vector<std::string> item_event_keys(const ItemRow& it) {
     static const std::set<std::string> stop = {
         "game", "games", "gaming", "update", "updates", "release", "released", "trailer",
@@ -1254,6 +1959,12 @@ static std::vector<std::string> item_event_keys(const ItemRow& it) {
         // 不是事件专名。曾把使命召唤和宝可梦卡牌盗窃两条新闻连成同一簇。
         "psa", "editorial", "opinion", "analysis", "explained", "explainer", "guide",
         "tips", "roundup", "recap", "rumor", "rumour", "reportedly", "confirmed",
+        // 标题动词/预告套话：它们是“发生了什么”的描述，不是事件专名。
+        // “Nintendo Reveals Surprise Pikmin Day Direct”曾让 reveals/surprise 进入簇键。
+        "reveal", "reveals", "revealed", "revealing", "surprise", "surprises",
+        "drop", "drops", "dropped", "announce", "announces", "announced",
+        "unveil", "unveils", "unveiled", "confirm", "confirms", "launch", "launches",
+        "launched", "debut", "debuts", "tease", "teases", "teased",
         // 产品系列名和栏目名：同系列的不同事件不能靠这些词并成一簇。
         "iphone", "ipad", "macbook", "spotlight", "indie"
     };
@@ -1454,6 +2165,15 @@ static std::string clean_angle_for_query(std::string angle) {
             if (tail.size() >= 8) t = tail;
         }
     }
+    // 单引号引语式标题（'An absolute behemoth': Wildly ambitious FPS…）：
+    // 冒号前是评价，冒号后才是事件。以前只认双引号，整句评价被留在查询里。
+    if (starts_with(t, "'")) {
+        size_t q = t.find("':");
+        if (q != std::string::npos) {
+            std::string tail = trim(t.substr(q + 2));
+            if (tail.size() >= 8) t = tail;
+        }
+    }
     // 引号本身会让搜索引擎按精确短语匹配，查询里一律去掉（撇号保留）。
     for (const char* q : { "\"", "“", "”", "‘", "’" })
         t = replace_all(t, q, " ");
@@ -1476,7 +2196,9 @@ static std::string clean_angle_for_query(std::string angle) {
         size_t cut = t.rfind(' ', 100);
         t = trim(t.substr(0, cut == std::string::npos ? 100 : cut));
     }
-    return trim(t);
+    // 书名号/间隔号留在查询里会让引擎按精确短语匹配（“《天外来袭》”
+    // 只命中带书名的页面），清洗阶段一并换成空格。
+    return searchable_text(t);
 }
 
 // 反问/观点式长标题不适合整句搜索：搜索引擎会把“重新开荒”里的“开荒”
@@ -1581,13 +2303,35 @@ static json cluster_queries(const std::string& angle, const std::set<std::string
             if (c >= '0' && c <= '9') return true;
         return quoted_in_title(tok);
     };
+    // 专名在标题里的位置：两个锚点要按原文顺序拼。“WoW: Forever” 按质量
+    // 排序后会变成 “forever wow”，搜索引擎对倒装短语只返回 0 条。
+    auto pos_in_title = [&](const std::string& tok) -> size_t {
+        size_t p = lower_ascii(src_title).find(lower_ascii(tok));
+        return p == std::string::npos ? src_title.size() : p;
+    };
+    auto appears_cap = [&](const std::string& tok) -> bool {
+        std::string lt = lower_ascii(src_title);
+        std::string lk = lower_ascii(tok);
+        size_t p = lt.find(lk);
+        while (p != std::string::npos) {
+            if (p < src_title.size() && std::isupper((unsigned char)src_title[p]))
+                return true;
+            p = lt.find(lk, p + 1);
+        }
+        return false;
+    };
     if (latin.size() >= 2) {
-        push(latin[0] + " " + latin[1], "en");
+        std::string a = latin[0], b = latin[1];
+        if (pos_in_title(b) < pos_in_title(a)) std::swap(a, b);
+        push(a + " " + b, "en");
     } else if (latin.size() == 1) {
         // 整句标题已经能搜时，再单独搜 “stalker” 这种单词只会召回无关内容。
+        // 英文标题里的单个小写词（“forever”）也不是专名，单独搜 0 条。
         bool covered = searchable_full_title(src_title) &&
                        contains_term(lower_ascii(src_title), lower_ascii(latin[0]));
-        if (!covered && (!has_cjk(src_title) || ascii_token_strong(latin[0])))
+        bool strong = has_cjk(src_title) ? ascii_token_strong(latin[0])
+                                         : appears_cap(latin[0]);
+        if (!covered && strong)
             push(latin[0], "en");
     }
     auto push_cjk_keys = [&](const std::string& q) {
@@ -1717,7 +2461,9 @@ static json cluster_queries(const std::string& angle, const std::set<std::string
             terms = terms.empty() ? version : terms + " " + version;
         // 过长的主体（方向名/整句标题）不适合 site:，退回版本号。
         if (has_cjk(terms) && utf8_chars(terms).size() > 24) terms = version;
-        if (!terms.empty()) {
+        // 主体只有品牌名、又没有版本号时，site:官网 只会命中首页/隐私页，
+        // 对“这周发生了什么”没有帮助；本轮事件交给清洗后的标题查询。
+        if (!terms.empty() && !(version.empty() && text_is_brand_only(subject))) {
             std::string q = "site:" + official + " " + terms;
             push(q, has_cjk(q) ? "zh" : "en");
         }
@@ -1792,6 +2538,155 @@ static std::string direction_subject(const std::string& name) {
         i += len;
     }
     return flush();
+}
+
+std::vector<std::string> split_direction_subjects(const DirectionRow& d, const json& keywords) {
+    static const std::set<std::string> generic = {
+        "游戏", "行业", "动态", "新闻", "资讯", "消息", "市场", "科技", "数码",
+        "软件", "硬件", "动画", "影视", "二次元", "二游", "手游", "端游", "主机",
+        "ai", "人工智能", "模型", "显卡", "手机", "笔记本", "处理器", "芯片",
+        "互联网", "公司", "产品", "产业", "内容", "更新", "版本", "公告", "活动", "生态",
+        "关注", "新作", "发布", "技术", "变化", "玩家", "社区", "争议", "优先", "跟进",
+        "后续", "事件", "近期", "最新", "工具", "研究", "方向", "热点", "评测", "攻略"
+    };
+    auto is_generic_tok = [&](const std::string& tok) {
+        std::string low = lower_ascii(tok);
+        if (low.empty() || generic.count(low)) return true;
+        if (utf8_chars(tok).size() < 2) return true;
+        // 以“关注”“优先”等描述性动词开头的长短语不是实体主体。
+        if (starts_with(tok, "关注") || starts_with(tok, "优先") ||
+            starts_with(tok, "主要") || starts_with(tok, "追踪"))
+            return true;
+        bool pure_num = true;
+        for (unsigned char c : low)
+            if (!(std::isdigit(c) || c == '.' || c == 'v' || c == ' ')) { pure_num = false; break; }
+        if (pure_num) return true;
+        return false;
+    };
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    auto push_tok = [&](const std::string& raw) {
+        std::string tok = trim(raw);
+        if (tok.size() < 2 || tok.size() > 60) return;
+        if (is_generic_tok(tok)) return;
+        std::string key = lower_ascii(tok);
+        if (!seen.insert(key).second) return;
+        out.push_back(tok);
+    };
+    auto scan_delimited = [&](const std::string& text) {
+        std::string cur;
+        for (size_t i = 0; i < text.size();) {
+            unsigned char c = (unsigned char)text[i];
+            size_t len = c < 0x80 ? 1 : (c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : 2));
+            std::string ch = text.substr(i, len);
+            bool sep = c == ' ' || c == '\t' || c == '\n' || c == ',' || c == ';' ||
+                       c == '/' || c == '|' || c == '(' || c == ')' || c == '[' || c == ']' ||
+                       ch == "，" || ch == "。" || ch == "、" || ch == "；" || ch == "：" ||
+                       ch == "（" || ch == "）" || ch == "《" || ch == "》" || ch == "·" ||
+                       ch == "｜";
+            if (sep) {
+                push_tok(cur);
+                cur.clear();
+            } else {
+                cur += ch;
+            }
+            i += len;
+        }
+        push_tok(cur);
+    };
+    scan_delimited(d.name);
+    if (keywords.is_array()) {
+        for (auto& k : keywords)
+            if (k.is_string()) scan_delimited(k.get<std::string>());
+    }
+    // 若方向名与关键词全是泛词（如方向名叫“二游”），从意图里拆出并列主体词或书名号专名。
+    if (out.empty() && !d.intent.empty()) {
+        size_t pos = 0;
+        while ((pos = d.intent.find("《", pos)) != std::string::npos) {
+            size_t end = d.intent.find("》", pos + 3);
+            if (end == std::string::npos) break;
+            push_tok(d.intent.substr(pos + 3, end - pos - 3));
+            pos = end + 3;
+        }
+        // 意图写成“米哈游 库洛 鹰角 原神 绝区零”这类空格/顿号枚举时，允许拆出短主体。
+        std::vector<std::string> intent_toks;
+        std::string cur;
+        bool looks_like_sentence = d.intent.find("关注") != std::string::npos ||
+                                   d.intent.find("优先") != std::string::npos ||
+                                   d.intent.find("以及") != std::string::npos ||
+                                   d.intent.find("的") != std::string::npos;
+        if (!looks_like_sentence) {
+            scan_delimited(d.intent);
+        } else if (out.empty()) {
+            // 句子型意图只抽取已认识的品牌/作品别名，避免把形容词当主体。
+            json ents = extract_entities(d.intent);
+            if (ents.is_array())
+                for (auto& e : ents)
+                    if (e.is_string()) push_tok(e.get<std::string>());
+        }
+    }
+    return out;
+}
+
+bool query_is_malformed_or_stacked(const std::string& q_in) {
+    std::string q = trim(q_in);
+    if (q.empty()) return true;
+    // 1) site: 定向查询的检索词必须至少包含 2 个汉字或 1 个长度 >= 3 的英文/数字词，
+    //    彻底拦住 "site:mihoyo.com 米" 这类截断残缺查询。
+    if (starts_with(lower_ascii(q), "site:")) {
+        size_t sp = q.find(' ');
+        if (sp == std::string::npos) return true;
+        std::string terms = trim(q.substr(sp + 1));
+        int cjk_cnt = 0;
+        int latin_run = 0, max_latin = 0;
+        for (auto& ch : utf8_chars(terms)) {
+            if (han_char(ch)) {
+                cjk_cnt++;
+                latin_run = 0;
+            } else if (ch.size() == 1 && std::isalnum((unsigned char)ch[0])) {
+                max_latin = std::max(max_latin, ++latin_run);
+            } else {
+                latin_run = 0;
+            }
+        }
+        if (cjk_cnt < 2 && max_latin < 3) return true;
+        return false;
+    }
+    // 2) 描述性意图长句绝不能直接当搜索词。
+    if ((starts_with(q, "关注") || q.find("优先跟进") != std::string::npos ||
+         q.find("公司动态") != std::string::npos && q.find("玩家") != std::string::npos) &&
+        utf8_chars(q).size() >= 10)
+        return true;
+    // 3) 多个无关品牌/作品名纯堆砌（如“米哈游 库洛 鹰角 原神 绝区零”或
+    //    “HoYoverse Hypergryph Kuro Games”）：空格分词后命中 >= 3 个独立品牌域名
+    //    或出现 >= 4 个纯中文短词且不含事件动作词，直接判为堆砌查询。
+    std::vector<std::string> parts;
+    {
+        std::istringstream iss(q);
+        std::string tok;
+        while (iss >> tok) parts.push_back(tok);
+    }
+    std::set<std::string> brand_domains;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::string dom = first_party_domain_for_text(parts[i]);
+        if (!dom.empty()) brand_domains.insert(dom);
+        if (i + 1 < parts.size()) {
+            std::string dom2 = first_party_domain_for_text(parts[i] + " " + parts[i + 1]);
+            if (!dom2.empty()) brand_domains.insert(dom2);
+        }
+    }
+    if (brand_domains.size() >= 3) return true;
+    if (parts.size() >= 5 && has_cjk(q)) {
+        static const char* cues[] = {
+            "更新", "公告", "发售", "上线", "公测", "测试", "版本", "活动", "消息",
+            "财报", "收购", "裁员", "争议", "停服", "联动", "价格", "延期", "发布"
+        };
+        bool has_cue = false;
+        for (const char* c : cues)
+            if (q.find(c) != std::string::npos) { has_cue = true; break; }
+        if (!has_cue) return true;
+    }
+    return false;
 }
 
 DirectionEngine::Plan DirectionEngine::make_plan(
@@ -1925,6 +2820,73 @@ DirectionEngine::Plan DirectionEngine::make_plan(
         }
     }
 
+    // 抽象角度（“具体项目进展”“影响”“后续”）没有可核验的具体事件。模型
+    // 有时会顺着上一轮编一个后续方向，本地头条里却只有作品名；这时再去搜
+    // 品牌名，整轮会退化成同作品的旧番/旧攻略。改用信息源里同主体的具体头条。
+    if (!p.angle.empty()) {
+        static const char* abstract_cues[] = {
+            "的进展", "的影响", "的情况", "的后续", "具体项目", "新作开发",
+            "发展趋势", "未来布局", "最新动态", "下一步"
+        };
+        bool abstract_angle = false;
+        for (const char* cue : abstract_cues)
+            if (p.angle.find(cue) != std::string::npos) { abstract_angle = true; break; }
+        if (abstract_angle && !feed.empty()) {
+            // 抽象角度被替换时也要避开最近几轮用过的头条：否则本地只有
+            // 一条相关新闻时，每轮都会换成同一条，角度原地打转。
+            auto recently_used = [&](const std::string& title) {
+                std::string t = utf8_truncate(lower_ascii(trim(title)), 18);
+                if (t.empty()) return false;
+                for (auto& ra : recent_angles) {
+                    std::string a;
+                    if (ra.is_object()) a = ra.value("angle", std::string(""));
+                    else if (ra.is_string()) a = ra.get<std::string>();
+                    a = utf8_truncate(lower_ascii(trim(a)), 18);
+                    if (a.empty()) continue;
+                    if (t == a || t.find(a) != std::string::npos ||
+                        a.find(t) != std::string::npos)
+                        return true;
+                }
+                return false;
+            };
+            std::vector<std::string> terms;
+            if (p.entities.is_array()) {
+                for (auto& en : p.entities) {
+                    if (!en.is_string()) continue;
+                    std::string term = lower_ascii(trim(en.get<std::string>()));
+                    if (term.size() >= 2) terms.push_back(term);
+                }
+            }
+            std::string chosen;
+            int best_hits = 0;
+            for (auto& it : feed) {
+                if (title_low_value(d, it.title) || recently_used(it.title)) continue;
+                std::string lt = lower_ascii(it.title);
+                int hits = 0;
+                for (auto& t : terms)
+                    if (lt.find(t) != std::string::npos) hits++;
+                if (hits > best_hits) { best_hits = hits; chosen = it.title; }
+                if (hits >= 2) break;
+            }
+            // 所有头条最近都用过时，才允许重复第一条，至少让本轮有事件可搜。
+            if (chosen.empty())
+                for (auto& it : feed)
+                    if (!title_low_value(d, it.title) && !recently_used(it.title)) {
+                        chosen = it.title;
+                        break;
+                    }
+            if (chosen.empty())
+                for (auto& it : feed)
+                    if (!title_low_value(d, it.title)) { chosen = it.title; break; }
+            if (!chosen.empty()) {
+                p.angle = trunc(chosen, 60);
+                p.reason = "原角度过于抽象，改用信息源里的具体头条";
+                p.queries = json::array();
+                p.entities = json::array();
+            }
+        }
+    }
+
     if (p.angle.empty()) {
         if (!feed.empty()) {
             p.angle = trunc(feed[0].title, 60);
@@ -1932,38 +2894,120 @@ DirectionEngine::Plan DirectionEngine::make_plan(
                 p.reason = "规划模型不可用，直接用信息源最新头条作为本轮角度";
             // 角度被证伪时保留上面“缺少本地依据”的原因，别记成模型故障。
         } else {
-            // 没有严格相关的头条时，用用户写的意图做宽口径角度：
-            // 比“方向名 + 近期动态”更接近用户真正关心的事。
-            std::string base = trim(d.intent);
-            if (base.empty()) {
-                base = d.name;
-            } else {
-                // 意图常是半句（“2.5 更新内容”），必须把方向名里的作品/主体
-                // 补回角度，否则视频查询和事件焦点都只剩版本号。
-                std::string subj = direction_subject(d.name);
-                std::string low_base = lower_ascii(base);
-                bool has_subject = !subj.empty() &&
-                    low_base.find(lower_ascii(subj)) != std::string::npos;
-                if (!has_subject && !subj.empty()) {
-                    // “赛博朋克2077”在意图里可能写成“赛博朋克”，也算已有主语。
-                    std::string head;
-                    for (unsigned char c : subj) {
-                        if (std::isdigit(c)) break;
-                        head += (char)c;
+            // 没有严格相关的本地头条时：
+            // 1) 如果方向里列了多个并列主体（如“米哈游 库洛 鹰角 原神 绝区零”），
+            //    按历史轮次轮询挑选 1~2 个主体分别生成原子短查询，绝不把所有主体 AND 拼进一条；
+            // 2) 如果方向名是泛词（如“游戏”），严禁把描述性意图长句直接拿去当搜索词，
+            //    改由模型或意图锚点拆成 2~4 词的短查询。
+            auto subjects = split_direction_subjects(d, keywords);
+            if (!subjects.empty()) {
+                // 按最近轮次出现位置做轮询：最久没追过的主体优先。
+                auto last_hit_idx = [&](const std::string& subj) -> int {
+                    std::string low_s = lower_ascii(subj);
+                    for (int ri = 0; ri < (int)runs.size() && ri < 12; ++ri) {
+                        if (lower_ascii(runs[ri].angle).find(low_s) != std::string::npos)
+                            return ri;
                     }
-                    if (head.size() >= 6 && low_base.find(lower_ascii(head)) != std::string::npos)
-                        has_subject = true;
+                    return 999;
+                };
+                std::vector<size_t> order(subjects.size());
+                for (size_t i = 0; i < subjects.size(); ++i) order[i] = i;
+                std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                    return last_hit_idx(subjects[a]) > last_hit_idx(subjects[b]);
+                });
+                size_t pick_n = subjects.size() >= 2 ? 2 : 1;
+                std::vector<std::string> picked;
+                for (size_t i = 0; i < pick_n; ++i) picked.push_back(subjects[order[i]]);
+
+                std::string ang = picked[0];
+                if (picked.size() >= 2) ang += " / " + picked[1];
+                p.angle = trunc(ang + " 近期动态", 60);
+                p.reason = subjects.size() >= 2
+                    ? "本地暂无严格相关的条目，从方向并列主体中轮询挑选「" + ang + "」做原子检索"
+                    : "本地暂无严格相关的条目，围绕主体「" + picked[0] + "」做近期检索";
+                p.entities = json::array();
+                p.queries = json::array();
+                for (auto& subj : picked) {
+                    p.entities.push_back(subj);
+                    if (has_cjk(subj)) {
+                        p.queries.push_back({ {"q", subj + " 最新 更新 公告"}, {"lang", "zh"} });
+                        std::string en = known_english_name(subj);
+                        if (!en.empty())
+                            p.queries.push_back({ {"q", en + " news update"}, {"lang", "en"} });
+                    } else {
+                        p.queries.push_back({ {"q", subj + " news update"}, {"lang", "en"} });
+                    }
                 }
-                if (!has_subject) base = subj + " " + base;
+            } else {
+                // 方向名本身是泛词（如“游戏”），意图是描述性长句：先尝试让本地模型把意图
+                // 翻译成 3~4 条 2~4 词短查询；模型不可用时再用意图关键词构造短组合查询。
+                std::string ym = now_str("%Y年%m月");
+                std::string year = now_str("%Y");
+                p.angle = trunc(d.name + " " + ym + " 热点动态", 60);
+                p.reason = "本地暂无严格相关的条目，将方向意图拆成原子短查询做宽口径探索";
+                p.queries = json::array();
+                if (router_.ready("plan_direction")) {
+                    json qmsgs = json::array({
+                        {{"role", "system"}, {"content",
+                            "把长期关注方向和意图拆成 3 到 4 条适合搜索引擎的短查询。\n"
+                            "规则：1) 每条查询 2~4 个词，带具体事件词或当前年份；\n"
+                            "2) 严禁照抄整句意图；3) 只输出 JSON：{\"queries\":[{\"q\":\"...\",\"lang\":\"zh|en\"}]}"}},
+                        {{"role", "user"}, {"content",
+                            "当前日期：" + now_str("%Y-%m-%d") + "\n方向：" + d.name +
+                            "\n关注意图：" + d.intent}}
+                    });
+                    std::string qe;
+                    std::string qraw = router_.chat("plan_direction", qmsgs, true, qe);
+                    json qj = parse_json_or(qraw, json::object());
+                    if (qj.is_object() && qj.contains("queries") && qj["queries"].is_array()) {
+                        for (auto& item : qj["queries"]) {
+                            if (!item.is_object()) continue;
+                            std::string qt = trim(item.value("q", std::string("")));
+                            if (qt.empty() || query_is_junk(qt) || query_is_malformed_or_stacked(qt)) continue;
+                            std::string ql = item.value("lang", has_cjk(qt) ? std::string("zh") : std::string("en"));
+                            p.queries.push_back({ {"q", qt}, {"lang", ql} });
+                            if (p.queries.size() >= 4) break;
+                        }
+                    }
+                }
+                if (p.queries.empty()) {
+                    static const std::pair<const char*, const char*> cue_pairs[] = {
+                        {"新作", "新作 发售"},
+                        {"发售", "新作 发售"},
+                        {"公司", "厂商 财报 收购"},
+                        {"财报", "公司 财报"},
+                        {"技术", "引擎 技术 更新"},
+                        {"争议", "玩家 争议 公告"},
+                        {"版本", "版本 更新 公告"},
+                        {"模型", "大模型 发布"},
+                        {"芯片", "芯片 发布 供应链"}
+                    };
+                    std::set<std::string> added_q;
+                    for (auto& kv : cue_pairs) {
+                        if (d.intent.find(kv.first) == std::string::npos) continue;
+                        std::string q = d.name + " " + kv.second + " " + year;
+                        if (added_q.insert(q).second)
+                            p.queries.push_back({ {"q", q}, {"lang", "zh"} });
+                        if (p.queries.size() >= 4) break;
+                    }
+                    if (p.queries.empty()) {
+                        p.queries.push_back({ {"q", d.name + " 最新 消息 " + ym}, {"lang", "zh"} });
+                        p.queries.push_back({ {"q", d.name + " 行业 动态 " + year}, {"lang", "zh"} });
+                    }
+                }
             }
-            p.angle = trunc(base, 60);
-            p.reason = "本地暂无严格相关的条目，先按方向意图做宽口径探索";
         }
     }
+    // 模型给出的实体经常只是 ceo / 1000 / reveals 这类词。角度确定后，
+    // 把方向意图里真正出现的主体、职务前后的公司/人名补进来。
+    p.entities = enrich_plan_entities(p.angle, p.entities, d, keywords);
+
     if (p.queries.empty()) {
         // 不再拼“新作 发售 上线 / 公司 收购 财报”这类五连泛词：它们会把大量
         // 无关页面召回。宁可只用方向名和关注词，再靠本轮角度收紧。
-        p.queries.push_back({ {"q", d.name}, {"lang", "zh"} });
+        // “游戏”“二游”本身没有检索价值，直接跳过。
+        if (!generic_direction_anchor(d.name))
+            p.queries.push_back({ {"q", d.name}, {"lang", "zh"} });
         if (!p.angle.empty() && p.angle != d.name)
             p.queries.push_back({ {"q", p.angle}, {"lang", has_cjk(p.angle) ? "zh" : "en"} });
         if (keywords.is_array()) {
@@ -1975,6 +3019,8 @@ DirectionEngine::Plan DirectionEngine::make_plan(
                 if (p.queries.size() >= 5) break;
             }
         }
+        if (p.queries.empty() && !p.angle.empty())
+            p.queries.push_back({ {"q", p.angle}, {"lang", has_cjk(p.angle) ? "zh" : "en"} });
     }
 
     // 本地小模型经常只给 1~2 条查询：优先补官网定向查询和一条英文实体查询，
@@ -1984,27 +3030,39 @@ DirectionEngine::Plan DirectionEngine::make_plan(
         for (auto& q : p.queries)
             if (q.is_object()) seen.insert(trim(q.value("q", std::string(""))));
         std::vector<std::string> ents;
+        std::set<std::string> ent_seen;
+        auto add_ent = [&](const std::string& raw) {
+            std::string e = clean_entity_token(raw);
+            if (!valid_entity_token(e)) return;
+            if (!ent_seen.insert(lower_ascii(e)).second) return;
+            ents.push_back(e);
+        };
         if (p.entities.is_array()) {
             for (auto& e : p.entities)
-                if (e.is_string()) ents.push_back(trim(e.get<std::string>()));
+                if (e.is_string()) add_ent(e.get<std::string>());
         }
         if (keywords.is_array()) {
             for (auto& k : keywords)
-                if (k.is_string()) ents.push_back(trim(k.get<std::string>()));
+                if (k.is_string()) add_ent(k.get<std::string>());
         }
         {
             json ae = extract_entities(p.angle);
             if (ae.is_array())
                 for (auto& e : ae)
-                    if (e.is_string()) ents.push_back(trim(e.get<std::string>()));
+                    if (e.is_string()) add_ent(e.get<std::string>());
         }
         std::string terms = !p.angle.empty() ? p.angle : d.name;
         // site: 查询只该带一个短主体。整句观点标题会被原样塞进去，拼出
         // “site:hypergryph.com 二游过节?《》畅销榜第4…” 这种 0 结果的查询。
         auto too_long = [](const std::string& t) {
             return t.find('?') != std::string::npos || t.find("？") != std::string::npos ||
-                   (has_cjk(t) && utf8_chars(t).size() > 22);
+                   (has_cjk(t) && utf8_chars(t).size() > 22) ||
+                   (!has_cjk(t) && utf8_chars(t).size() > 40);
         };
+        if (too_long(terms)) {
+            std::string core = deep_event_core(p.angle, p.entities);
+            if (core_usable(core)) terms = core;
+        }
         if (too_long(terms)) {
             std::string pick;
             for (auto& e : ents) {
@@ -2023,18 +3081,50 @@ DirectionEngine::Plan DirectionEngine::make_plan(
             }
             if (!pick.empty()) terms = pick;
         }
-        std::string q = official_site_query_for_text(terms);
-        if (q.empty()) {
-            std::string official = first_party_domain_for_entities(ents);
-            if (official.empty()) official = first_party_domain_for_text(p.angle + " " + d.name);
-            if (!official.empty()) {
-                q = official_site_query(ents, terms);
-                if (q.empty()) q = "site:" + official + " " + terms;
+        // 一条角度里同时出现苹果和米哈游时，没有唯一官网。此时硬发
+        // site:apple.com 只会搜到无关的苹果新闻；改发“人物 + 目标公司”
+        // 的普通查询，让媒体和一手页面一起进候选。
+        std::set<std::string> ent_domains;
+        for (auto& e : ents) {
+            std::string dom = first_party_domain_for_entities({ e });
+            if (!dom.empty()) ent_domains.insert(dom);
+        }
+        bool primary_official = event_primary_has_official(p.angle, p.entities);
+        // 事件核心只有品牌名时，site:官网 只会命中首页/隐私页；品牌名本身
+        // 也拼不出有事件指向的查询，直接跳过这一条。
+        bool plan_brand_only = core_is_single_brand(deep_event_core(p.angle, p.entities));
+        std::string q;
+        if (plan_brand_only) {
+            // 留空：交给研究层按角度正文去搜。
+        } else if (ent_domains.size() <= 1 && primary_official) {
+            q = official_site_query_for_text(terms);
+            if (q.empty()) {
+                std::string official = first_party_domain_for_entities(ents);
+                if (official.empty()) official = first_party_domain_for_text(p.angle + " " + d.name);
+                if (!official.empty()) {
+                    q = official_site_query(ents, terms);
+                    if (q.empty()) q = "site:" + official + " " + terms;
+                }
             }
+        } else if (ents.size() >= 2) {
+            std::string pair = ents[ents.size() - 2] + " " + ents[ents.size() - 1];
+            if (!query_is_junk(pair)) q = pair;
         }
         if (!q.empty() && !seen.count(q)) {
             p.queries.push_back({ {"q", q}, {"lang", has_cjk(q) ? "zh" : "en"} });
             seen.insert(q);
+        }
+        // 模型经常只给品牌级查询（“原神”），本轮事件本身（键盘开售、
+        // 咖啡厅落地）反而一次都没搜过。角度是这一轮唯一的具体事件
+        // 描述，至少原样搜一次；过长或带问号的标题仍交给上面收紧。
+        if (!p.angle.empty() && p.angle != d.name &&
+            lower_ascii(p.angle) != lower_ascii(d.name)) {
+            std::string aq = searchable_text(p.angle);
+            if (!aq.empty() && !query_is_junk(aq) && !seen.count(aq) &&
+                utf8_chars(aq).size() <= 48) {
+                p.queries.push_back({ {"q", aq}, {"lang", has_cjk(aq) ? "zh" : "en"} });
+                seen.insert(aq);
+            }
         }
         bool has_en = false;
         for (auto& q : p.queries)
@@ -2694,12 +3784,7 @@ void DirectionEngine::build_findings(
             // 数据库里虽然能靠 page 联表补，但界面会先看到这份返回。
             if (have_src_page) f.video_json = src_page.video_json;
         }
-        long long fid = store_.add_finding(f);
-        if (fid <= 0) continue;
-        f.id = fid;
-
         FindingEvidenceRow ev;
-        ev.finding_id = fid;
         ev.page_id = c.page_id;
         ev.claim_id = c.id;
         ev.run_id = research_run_id;
@@ -2707,7 +3792,9 @@ void DirectionEngine::build_findings(
         ev.url = c.page_url;
         ev.domain = c.domain;
         ev.title = c.page_title;
-        store_.add_finding_evidence(ev);
+        long long fid = store_.add_finding_with_evidence(f, ev);
+        if (fid <= 0) throw std::runtime_error("保存线索及证据失败");
+        f.id = fid;
         f.source_count = store_.finding_source_count(fid);
         f.text_source_count = store_.finding_text_source_count(fid);
         if (video_claim && f.text_source_count == 0 && c.category != "观点") {
@@ -3863,6 +4950,7 @@ void DirectionEngine::update_memory(
     const std::vector<FindingRow>& created, const std::vector<RelationRow>& relations) {
     json mem = parse_json_or(d.memory_json, json::object());
     if (!mem.is_object()) mem = json::object();
+    mem.erase("retry_after_epoch");   // 本轮成功，清掉上次失败留下的退避时间
     json angles = mem.value("recent_angles", json::array());
     if (!angles.is_array()) angles = json::array();
     angles.push_back({ {"angle", run.angle}, {"at", run.started_at}, {"run_id", run.id} });
@@ -3947,10 +5035,12 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
     auto fail = [&](const std::string& msg, long long drun) -> json {
         err = msg;
         if (drun > 0) store_.finish_direction_run(drun, "failed", "{}", "", msg);
+        set_direction_retry(store_, d, kDirectionRetrySeconds);
         log("探索失败：" + msg);
         return json();
     };
 
+    long long drun = 0;
     try {
         auto prior = store_.findings_of_direction(d.id, 400);
         auto runs = store_.list_direction_runs(d.id, 12);
@@ -3975,36 +5065,70 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         for (auto& it : feed_all) feed_ids.insert(it.id);
         for (auto& it : matched_feed)
             if (feed_ids.insert(it.id).second) feed_all.push_back(std::move(it));
-        auto intent_terms = direction_intent_terms(d);
-        // 方向名/关键词点明了具体作品或公司时，头条标题必须真的碰到它们。
-        // 只按“游戏”大类加分，会让 Apple iPad 新闻混进“赛博朋克2077”方向，
-        // 规划器再从这些无关头条里挑角度，整轮检索就跑偏了。
-        auto anchors = direction_anchor_terms(d, keywords);
-        std::vector<ItemRow> feed;
+        if (feed_all.empty()) {
+            std::string last_ref = store_.kv_get("last_refresh_at");
+            log("本地信息源近 14 天暂无条目（上次采集：" +
+                (last_ref.empty() ? std::string("从未") : last_ref) +
+                "），跳过本地种子直接进入原子检索");
+        }
+        FilterContext feed_ctx;
+        feed_ctx.mode = FilterMode::Discovery;
+        feed_ctx.direction_name = d.name;
+        feed_ctx.direction_intent = d.intent;
+        feed_ctx.topic_hint = d.name + (d.intent.empty() ? "" : " " + d.intent);
+        for (const auto& subject : split_direction_subjects(d, keywords))
+            append_filter_anchor(feed_ctx.subject_anchors, subject);
+        for (const auto& anchor : direction_anchor_terms(d, keywords))
+            append_filter_anchor(feed_ctx.subject_anchors, anchor);
+        feed_ctx.window_days = (d.cadence_hours <= 24) ? 14 : (d.cadence_hours <= 168 ? 30 : 60);
+        feed_ctx.seen_urls = seen_urls;
+        std::vector<const ItemRow*> pre_feed;
         for (auto& it : feed_all) {
             if (it.link.empty() || seen_urls.count(it.link)) continue;
-            if (!url_looks_article(it.link)) continue;
+            if (!url_looks_article_clean(it.link)) continue;
             if (title_low_value(d, it.title)) continue;
-            if (feed_item_score(d, it, keywords, json::array(), "") < 7) continue;
-            std::string low_title = lower_ascii(it.title);
-            if (!anchors.empty()) {
-                bool anchored = false;
-                for (auto& a : anchors)
-                    if (contains_term_loose(low_title, lower_ascii(a))) { anchored = true; break; }
-                if (!anchored) continue;
-            }
-            // 意图点名了具体公司/作品时，标题必须真的点到它们。只靠正文里
-            // 顺带一句“AI”，会让 PayPal 创始人谈苹果这种稿子混进 ai 方向。
-            if (!intent_terms.empty()) {
-                bool anchored = contains_term_loose(low_title, lower_ascii(d.name));
-                for (auto& t : intent_terms) {
-                    if (anchored) break;
-                    if (contains_term_loose(low_title, lower_ascii(t))) anchored = true;
-                }
-                if (!anchored) continue;
-            }
-            feed.push_back(it);
+            pre_feed.push_back(&it);
         }
+        // 使用 bge-m3 向量做语义混合初筛：避免因简称、英文原名或同义表述把几百条本地源误杀成 0 条；
+        // 向量服务未启用或离线时无缝退回字面过滤。
+        std::map<long long, double> vec_sim;
+        if (cfg_.embedding.enabled && !pre_feed.empty()) {
+            std::vector<std::string> texts;
+            std::string dir_q = d.name;
+            if (!d.intent.empty()) dir_q += " " + d.intent;
+            auto subs = split_direction_subjects(d, keywords);
+            for (size_t i = 0; i < subs.size() && i < 8; ++i) dir_q += " " + subs[i];
+            texts.push_back(utf8_truncate(dir_q, 300));
+            size_t cap_n = std::min<size_t>(pre_feed.size(), 120);
+            for (size_t i = 0; i < cap_n; ++i) {
+                std::string snippet = pre_feed[i]->title;
+                if (!pre_feed[i]->content.empty())
+                    snippet += " " + utf8_truncate(pre_feed[i]->content, 160);
+                texts.push_back(snippet);
+            }
+            std::vector<std::vector<float>> vecs;
+            std::string eerr;
+            if (embed_texts(cfg_, texts, vecs, eerr) && vecs.size() == texts.size()) {
+                for (size_t i = 0; i < cap_n; ++i)
+                    vec_sim[pre_feed[i]->id] = cosine_sim(vecs[0], vecs[i + 1]);
+            } else if (!eerr.empty()) {
+                log("本地源向量初筛跳过（" + trunc(eerr, 60) + "），使用字面规则");
+            }
+        }
+        FilterAudit feed_audit;
+        std::vector<ItemRow> pre_items;
+        pre_items.reserve(pre_feed.size());
+        for (const ItemRow* item : pre_feed) pre_items.push_back(*item);
+        auto screened = screen_local_feed(feed_ctx, pre_items, vec_sim, &feed_audit);
+        std::vector<ItemRow> feed;
+        feed.reserve(screened.size());
+        int vec_rescued = 0;
+        for (auto& s : screened) {
+            if (s.rescued_by_vec) ++vec_rescued;
+            feed.push_back(std::move(s.item));
+        }
+        if (vec_rescued > 0)
+            log("本地源向量混合召回：额外救回 " + std::to_string(vec_rescued) + " 条语义相关条目");
         std::set<std::string> covered_keys;
         for (auto& f : prior) {
             json fe = parse_json_or(f.entities_json, json::array());
@@ -4015,6 +5139,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         auto clusters = find_event_clusters(d, feed, covered_keys);
         log("本地信息源：近 14 天 " + std::to_string(feed_all.size()) + " 条，与本方向相关 " +
             std::to_string(feed.size()) + " 条，识别出 " + std::to_string(clusters.size()) + " 件事");
+        log(feed_audit.summary_line());
 
         Plan plan;
         json seeds = json::array();
@@ -4057,7 +5182,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
             for (auto& it : feed) {
                 if (seeds.size() >= 6) break;
                 if (seed_urls.count(it.link)) continue;
-                if (!url_looks_article(it.link)) continue;
+                if (!url_looks_article_clean(it.link)) continue;
                 auto keys = item_event_keys(it);
                 int shared = 0;
                 for (auto& k : keys)
@@ -4175,15 +5300,26 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
             std::set<std::string> have;
             for (auto& q : plan.queries)
                 if (q.is_object())
-                    have.insert(lower_ascii(trim(q.value("q", std::string("")))));
+                    have.insert(query_identity(q.value("q", std::string(""))));
             auto add_q = [&](std::string q, const char* lang) {
                 q = trim(q);
                 if (q.size() < 2 || utf8_chars(q).size() > 100) return;
-                std::string key = lower_ascii(q);
-                if (!have.insert(key).second) return;
+                // 不给 “CEO official announcement”“1000 release date” 这类
+                // 没有主语的模板查询占检索配额。
+                if (query_is_junk(q)) return;
+                std::string key = query_identity(q);
+                if (key.empty() || !have.insert(key).second) return;
                 if ((int)plan.queries.size() >= 20) return;
                 plan.queries.push_back({ {"q", q}, {"lang", lang} });
             };
+            // 本地簇查询（cluster_queries）才会进入这一段，而它通常只给
+            // 品牌名和事件词。角度原句是最具体的事件描述，至少搜一次；
+            // 问句和超长标题不塞给搜索引擎。
+            // 书名号/间隔号/全角逗号先换成空格，否则搜索引擎会把整句当短语，
+            // 直接返回 0 条。
+            std::string angle_q = searchable_text(plan.angle);
+            if (!angle_q.empty() && utf8_chars(angle_q).size() <= 48)
+                add_q(angle_q, has_cjk(angle_q) ? "zh" : "en");
             std::string first_kw;
             if (keywords.is_array())
                 for (auto& k : keywords)
@@ -4191,13 +5327,16 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                         if (first_kw.empty()) first_kw = trim(k.get<std::string>());
                     }
             std::string core = deep_event_core(plan.angle, plan.entities);
-            if (core.empty()) {
-                std::string fallback = trim(plan.angle);
-                if (utf8_chars(fallback).size() > 24) fallback = utf8_truncate(fallback, 24);
-                core = !first_kw.empty() ? first_kw : fallback;
+            // 宁可这一轮不扩查询，也不拿 “CEO”“1000”“surprise reveals”
+            // 这种没有主语的词去搜。方向查询本身已经足够宽。
+            if (!core_usable(core)) {
+                core = core_usable(first_kw) ? first_kw : "";
             }
             deep_core = core;
-            bool core_cjk = has_cjk(core);
+            bool core_cjk = !core.empty() && has_cjk(core);
+            // “原神”“米哈游”这种只有品牌名的事件核心没有本轮事件约束。
+            // 再套官方/公告/发售时间/价格，只会召回官网首页、法务页和旧攻略。
+            bool brand_only = core_is_single_brand(core);
             // 中文事件名在英文官网上往往只有英文写法。让本地小模型给一个
             // 英文检索名，补一组英文一手来源查询；模型不可用就跳过。
             auto parse_en_name = [](std::string out) -> std::string {
@@ -4220,7 +5359,17 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                     return out;
                 return "";
             };
+            bool game_direction = d.name.find("游戏") != std::string::npos ||
+                                  d.name.find("二游") != std::string::npos ||
+                                  d.name.find("手游") != std::string::npos;
             auto translate_en = [&](const std::string& text) -> std::string {
+                std::string known = known_english_name(text);
+                if (!known.empty()) return known;
+                // 中文游戏名没有通行英文写法时，本地小模型会按字面意思硬编
+                // （“向僵尸开炮” -> “Plants vs. Zombies”，“特殊行动” -> “Special
+                // Action”），英文查询反而把别的游戏和无关页面捞回来。只信表里的
+                // 确定译名，不认识就不发英文查询。
+                if (game_direction) return "";
                 if (!router_.ready("plan_queries")) return "";
                 json tm = json::array();
                 tm.push_back({ {"role", "system"}, {"content",
@@ -4232,6 +5381,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
             };
             std::string core_en;
             if (core_cjk) core_en = translate_en(core);
+            else core_en = core;   // 英文事件名本身就是官网可用的检索名
             // 本轮是版本更新时，把版本号拼进英文查询：只搜作品名的英文结果
             // 全是旧闻和攻略，搜 “作品名 + 2.5” 才能落到这次更新的公告上。
             std::string angle_version;
@@ -4261,7 +5411,35 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                     bool in_core = num.size() >= 2 &&
                         (core.find(num) != std::string::npos ||
                          (!core_en.empty() && lower_ascii(core_en).find(lower_ascii(num)) != std::string::npos));
-                    if (num.size() >= 2 && !year_like && !in_core)
+                    bool date_like = dotted_number_is_date(plan.angle, i, j, dots);
+                    // “定档12月14日”里的 12 是月份，不是版本号。
+                    size_t after = j;
+                    while (after < plan.angle.size() &&
+                           (unsigned char)plan.angle[after] == ' ') after++;
+                    std::string next3 = plan.angle.substr(after, 3);
+                    if (next3 == "月" || next3 == "日" || next3 == "号" || next3 == "年")
+                        date_like = true;
+                    // “183款国产游戏”是数量，不是版本号。
+                    static const char* qty_units[] = { "款", "个", "家", "部", "名", "位",
+                                                       "种", "项", "条", "起", "次", "批", "期", "届",
+                                                       "万", "亿", "千", "百", "元", "块", "美元",
+                                                       "港元", "日元", "欧元", "天", "小时", "分钟",
+                                                       "秒", "米", "克", "斤", "寸", "首" };
+                    for (const char* u : qty_units)
+                        if (plan.angle.compare(after, strlen(u), u) == 0) {
+                            date_like = true;
+                            break;
+                        }
+                    std::string tail = lower_ascii(plan.angle.substr(after, 6));
+                    static const char* tech_units[] = { "db", "hz", "khz", "mah", "mm",
+                                                        "cm", "kg", "gb", "tb", "mb",
+                                                        "fps", "ml", "inch", "w", "g" };
+                    for (const char* u : tech_units)
+                        if (tail.compare(0, strlen(u), u) == 0) {
+                            date_like = true;
+                            break;
+                        }
+                    if (num.size() >= 2 && !year_like && !date_like && !in_core)
                         (dots > 0 ? dotted : plain).push_back(num);
                     i = std::max(j, i + 1);
                 }
@@ -4284,9 +5462,28 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                     "features", "feature", "everything", "need", "know", "what", "whats",
                     "how", "why", "when", "where", "new", "latest", "details", "city",
                     "night", "world", "players", "player", "game", "games", "preview",
-                    "hands", "first", "look", "here", "full", "check", "coming", "out"
+                    "hands", "first", "look", "here", "full", "check", "coming", "out",
+                    // 标题里的连接词和评价性形容词不是事件专名。以前
+                    // “Selaco is getting a massive update that…” 会抽出
+                    // “that” 当英文事件名，拼出 0 结果的查询。
+                    "that", "this", "these", "those", "they", "their", "them",
+                    "will", "would", "could", "should", "have", "has", "had",
+                    "were", "was", "are", "been", "being", "with", "from", "into",
+                    "over", "after", "before", "about", "more", "most", "much",
+                    "many", "some", "any", "all", "also", "just", "even", "only",
+                    "very", "still", "such", "while", "who", "which", "its",
+                    "get", "gets", "got", "getting", "make", "makes", "made",
+                    "take", "takes", "took", "give", "gives", "gave", "wildly",
+                    "ambitious", "absolute", "behemoth", "massive", "huge",
+                    "biggest", "best", "worst", "year", "years", "month", "week",
+                    "day", "days", "time", "today", "according", "reportedly",
+                    "report", "reports",
+                    // 标题里的普通名词/评价词：只有一个种子标题时它们也会
+                    // 被当成“事件专名”，拼出 “schedule” 这类 0 结果查询。
+                    "schedule", "slower", "slow", "glad", "rush", "opinion"
                 };
                 std::map<std::string, int> df;
+                std::map<std::string, bool> cap_df;
                 for (auto& s : seeds) {
                     if (!s.is_object()) continue;
                     std::string title = s.value("title", std::string(""));
@@ -4303,36 +5500,72 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                         for (unsigned char c : tok)
                             if (!std::isalpha(c)) { alpha_only = false; break; }
                         if (!alpha_only) continue;
+                        bool cap = std::isupper((unsigned char)tok[0]) != 0;
                         std::string low = lower_ascii(tok);
                         if (en_stop.count(low)) continue;
                         if (lower_ascii(core).find(low) != std::string::npos) continue;
                         if (!core_en.empty() &&
                             lower_ascii(core_en).find(low) != std::string::npos) continue;
+                        // 英文事件专名必须确实出现在本轮角度标题里（或方向主体里），
+                        // 防止对比句/旁证标题里的次要作品（如 Ocarina / SoulCalibur）反客为主。
+                        std::string low_ang = lower_ascii(plan.angle);
+                        if (!has_cjk(plan.angle) && low_ang.find(low) == std::string::npos)
+                            continue;
                         df[low]++;
+                        if (cap) cap_df[low] = true;
                     }
                 }
                 int best = 0;
-                for (auto& kv : df)
+                for (auto& kv : df) {
+                    // 只出现一次的普通小写词不是专名（“schedule”）；单一种子
+                    // 标题时要求首字母大写，或者多个标题都出现了它。
+                    if (kv.second < 2 && !cap_df[kv.first]) continue;
                     if (kv.second > best ||
                         (kv.second == best && kv.first.size() > event_en.size())) {
                         best = kv.second;
                         event_en = kv.first;
                     }
+                }
             }
             if (!core_en.empty()) {
                 deep_core_en = core_en;
-                if (!angle_version.empty()) {
-                    add_q(core_en + " " + angle_version + " update", "en");
-                    add_q(core_en + " " + angle_version + " patch notes", "en");
-                } else {
-                    add_q(core_en + " official", "en");
-                    add_q(core_en + " release date", "en");
-                    add_q(core_en + " price", "en");
+                // 中文事件名才需要翻译后再补一组英文查询；英文事件名的
+                // official/release/price 查询由下面的 core 分支统一生成，
+                // 避免同一组模板词写两遍。
+                if (core_cjk) {
+                    if (brand_only) {
+                        add_q(core_en + " news", "en");
+                    } else if (!angle_version.empty()) {
+                        add_q(core_en + " " + angle_version + " update", "en");
+                        add_q(core_en + " " + angle_version + " patch notes", "en");
+                    } else {
+                        add_q(core_en + " official", "en");
+                        add_q(core_en + " release date", "en");
+                        add_q(core_en + " price", "en");
+                    }
                 }
                 // 官网定向查询也得用英文名：中文名搜不到英文官网，
                 // 而官网公告往往就是本轮最需要的一手来源。
                 std::string official_en = first_party_domain_for_text(core + " " + plan.angle);
                 if (official_en.empty()) official_en = first_party_domain_for_entities(plan.entities);
+                // 一轮里同时有苹果和米哈游时，没有唯一官网；不要拿
+                // site:apple.com 去搜米哈游的事。
+                std::set<std::string> core_domains;
+                if (plan.entities.is_array()) {
+                    for (auto& e : plan.entities) {
+                        if (!e.is_string()) continue;
+                        std::string dom = first_party_domain_for_entities({ e.get<std::string>() });
+                        if (!dom.empty()) core_domains.insert(dom);
+                    }
+                }
+                if (core_domains.size() > 1) official_en.clear();
+                // “影之刃零 均分超原神”：官网域名来自对比对象，不能用来搜本轮事件。
+                if (!official_en.empty() &&
+                    !event_primary_has_official(plan.angle, plan.entities))
+                    official_en.clear();
+                // 品牌名本身没有“本轮公告”：site:mihoyo.com 原神 只会撞到
+                // 官网首页、隐私页和旧活动页。
+                if (brand_only) official_en.clear();
                 if (!official_en.empty()) {
                     std::string site_q = "site:" + official_en + " " + core_en;
                     if (!angle_version.empty() &&
@@ -4405,19 +5638,29 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                     (angle_version.empty() ? "" : "，版本 " + angle_version));
             }
             if (!core.empty()) {
-                if (core_cjk) {
-                    add_q(core + " 官方", "zh");
-                    add_q(core + " 公告", "zh");
-                    add_q(core + " 发售时间", "zh");
-                    add_q(core + " 价格", "zh");
+                std::string core_seed = core;
+                if (core_cjk && generic_game_title(core)) {
+                    std::string ctx = trim(d.name);
+                    if (ctx.empty() || !has_cjk(ctx)) ctx = "游戏";
+                    core_seed = core + " " + utf8_truncate(ctx, 12);
+                }
+                if (brand_only) {
+                    // 品牌名只加一条“最近消息”，把剩余配额留给角度本身；
+                    // 官方/公告/发售时间/价格对品牌名没有事件指向。
+                    add_q(core_seed + (core_cjk ? " 最新消息" : " news"), core_cjk ? "zh" : "en");
+                } else if (core_cjk) {
+                    add_q(core_seed + " 官方", "zh");
+                    add_q(core_seed + " 公告", "zh");
+                    add_q(core_seed + " 发售时间", "zh");
+                    add_q(core_seed + " 价格", "zh");
                 } else {
-                    add_q(core + " official announcement", "en");
-                    add_q(core + " release date", "en");
-                    add_q(core + " price", "en");
-                    add_q(core + " news", "en");
+                    add_q(core_seed + " official announcement", "en");
+                    add_q(core_seed + " release date", "en");
+                    add_q(core_seed + " price", "en");
+                    add_q(core_seed + " news", "en");
                 }
                 for (auto& num : deep_key_numbers(plan.angle))
-                    add_q(core + " " + num, core_cjk ? "zh" : "en");
+                    add_q(core_seed + " " + num, core_cjk ? "zh" : "en");
             }
             // 官网定向：本地条目的出版方域名通常就是这件事的一手来源。
             int site_queries = 0;
@@ -4447,7 +5690,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
             std::string low_angle = lower_ascii(plan.angle);
             std::string low_core = lower_ascii(core);
             int ent_added = 0;
-            if (plan.entities.is_array()) {
+            if (plan.entities.is_array() && !brand_only) {
                 for (auto& e : plan.entities) {
                     if (!e.is_string() || ent_added >= 2) break;
                     std::string ent = trim(e.get<std::string>());
@@ -4480,7 +5723,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                     ent_added++;
                 }
             }
-            if (!core.empty() && !first_kw.empty() &&
+            if (!core.empty() && !first_kw.empty() && !brand_only &&
                 lower_ascii(first_kw) != lower_ascii(core))
                 add_q(first_kw + " 官网", "zh");
             if (!d.name.empty() && d.name.size() <= 60)
@@ -4489,10 +5732,69 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                 " 条查询（核心：" + (core.empty() ? std::string("未提取到") : core) + "）");
         }
 
+        // 最后一层兜底：模型或扩展阶段仍可能塞进 “CEO official announcement”
+        // “1000 release date” 这类查询。统一在交给研究层之前剔除。
+        {
+            json kept = json::array();
+            int dropped = 0;
+            for (auto& q : plan.queries) {
+                if (!q.is_object()) continue;
+                std::string text = trim(q.value("q", std::string("")));
+                // 模型常把方向名当主语拼在查询前面（“游戏 沙丘：觉醒 血与冰”）。
+                // “游戏/二游”这类泛方向名不增加检索信号，只压缩配额。
+                if (!d.name.empty() && generic_direction_anchor(d.name)) {
+                    std::string prefix = d.name + " ";
+                    if (text.compare(0, prefix.size(), prefix) == 0) {
+                        std::string rest = trim(text.substr(prefix.size()));
+                        if (!rest.empty() && !query_is_junk(rest)) {
+                            text = rest;
+                            q["q"] = rest;
+                        }
+                    }
+                }
+                // 模型把整句标题塞进 site:（“site:microsoft.com Forza co-creator
+                // Dan Greenawalt is reportedly leaving Microsoft”），站内搜索会按
+                // creator/microsoft 这类词返回 MSDN 词典页和商店页。
+                // 站内查询只该带品牌 + 事件词。
+                if (text.compare(0, 5, "site:") == 0) {
+                    size_t sp = text.find(' ');
+                    if (sp == std::string::npos) { dropped++; continue; }
+                    std::string terms = trim(text.substr(sp + 1));
+                    int words = terms.empty() ? 0 : 1;
+                    for (char c : terms)
+                        if (c == ' ') words++;
+                    if ((!has_cjk(terms) && words > 6) ||
+                        (has_cjk(terms) && utf8_chars(terms).size() > 30)) {
+                        dropped++;
+                        continue;
+                    }
+                }
+                if (text.empty() || query_is_junk(text) || query_is_malformed_or_stacked(text)) {
+                    dropped++;
+                    continue;
+                }
+                kept.push_back(q);
+            }
+            if (kept.empty() && !plan.angle.empty() && !query_is_malformed_or_stacked(plan.angle)) {
+                kept.push_back({ {"q", plan.angle}, {"lang", has_cjk(plan.angle) ? "zh" : "en"} });
+            }
+            if (kept.empty() && !d.name.empty()) {
+                auto subs = split_direction_subjects(d, keywords);
+                if (!subs.empty())
+                    kept.push_back({ {"q", subs[0] + (has_cjk(subs[0]) ? " 最新 消息" : " news")},
+                                     {"lang", has_cjk(subs[0]) ? "zh" : "en"} });
+                else
+                    kept.push_back({ {"q", d.name + " 最新 动态 " + now_str("%Y")}, {"lang", "zh"} });
+            }
+            plan.queries = kept;
+            if (dropped > 0)
+                log("剔除 " + std::to_string(dropped) + " 条没有主语/只有泛词的查询");
+        }
+
         json plan_json = { {"reason", plan.reason}, {"queries", plan.queries},
                            {"entities", plan.entities} };
         if (use_seeds) plan_json["seeds"] = seeds;
-        long long drun = store_.create_direction_run(d.id, trigger, plan.angle, plan_json.dump());
+        drun = store_.create_direction_run(d.id, trigger, plan.angle, plan_json.dump());
         if (drun < 0) return fail("创建方向任务失败", 0);
         store_.add_trace(d.id, drun, 0, 0, "plan", plan.reason,
                          json{ {"angle", plan.angle}, {"queries", plan.queries},
@@ -4551,6 +5853,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         if (!plan.angle_url.empty()) plan.main_urls.insert(page_key(plan.angle_url));
         if (stop_.load()) {
             store_.finish_direction_run(drun, "cancelled", "{}", "", "已取消");
+            set_direction_retry(store_, d, kDirectionRetrySeconds);
             err = "已取消";
             return json();
         }
@@ -4577,17 +5880,29 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
                 }
             }
         }
-        // 事件焦点只放本轮角度 + 核心实体，不放方向名和泛关注词。
-        // 研究层用它挡住“方向沾边、这件事不沾边”的页面和 claim。
+        // 事件焦点放“本轮事件名 + 专名 + 版本号”，整句角度只在没有可用
+        // 事件名时兜底。整个角度里的 CEO/游戏/公司 这类泛词会把无关视频
+        // 放进 focus_hit；研究层靠这个字段挡住“方向沾边、这件事不沾边”。
         {
-            std::string focus = plan.angle;
+            std::string focus = core_usable(deep_core) ? deep_core : plan.angle;
+            auto focus_has = [&](const std::string& needle) {
+                return lower_ascii(focus).find(lower_ascii(needle)) != std::string::npos;
+            };
+            auto append = [&](const std::string& raw) {
+                std::string s = trim(raw);
+                if (s.size() < 2 || focus_has(s)) return;
+                focus += " " + s;
+            };
             if (plan.entities.is_array()) {
                 int k = 0;
                 for (auto& e : plan.entities) {
                     if (!e.is_string() || k++ >= 8) break;
-                    focus += " " + e.get<std::string>();
+                    append(e.get<std::string>());
                 }
             }
+            append(deep_core_en);
+            append(event_en);
+            append(event_version_token(plan.angle));
             ro.focus_topic = trim(focus);
         }
         ro.focus_core = deep_core;
@@ -4599,6 +5914,17 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         {
             std::string vq = deep_core;
             if (vq.empty()) vq = deep_event_core(plan.angle, plan.entities);
+            // 事件核心只有品牌名时，视频搜索会把这个作品的所有视频都捞回来
+            // （“库洛” -> 鸣潮十月新番、旧版本攻略）。改用本轮角度本身，
+            // 让投资/新作这类具体事件词参与筛选。
+            if (!vq.empty() && core_is_single_brand(vq) && !plan.angle.empty()) {
+                vq = utf8_truncate(trim(plan.angle), 40);
+            } else if (!vq.empty() && generic_game_title(vq)) {
+                // “篮球少女”单独搜会返回现实篮球视频；补方向名/游戏语境。
+                std::string ctx = trim(d.name);
+                if (ctx.empty() || !has_cjk(ctx)) ctx = "游戏";
+                vq = vq + " " + utf8_truncate(ctx, 12);
+            }
             if (vq.empty() && keywords.is_array()) {
                 for (auto& k : keywords)
                     if (k.is_string() && !trim(k.get<std::string>()).empty()) {
@@ -4618,6 +5944,37 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         ro.deep = lower_ascii(d.depth) == "deep";
         ro.priority_videos = priority_videos;
         ro.priority_creator_names = priority_names;
+        if (!ro.verify_mode && ro.freshness_days == 0) {
+            if (d.cadence_hours <= 24)
+                ro.freshness_days = 14;
+            else if (d.cadence_hours <= 168)
+                ro.freshness_days = 30;
+            else
+                ro.freshness_days = 60;
+        }
+
+        ro.has_filter_ctx = true;
+        ro.filter_ctx.mode = ro.verify_mode ? FilterMode::Verify :
+            ((!deep_core.empty() || from_cluster) ? FilterMode::EventTrack : FilterMode::Discovery);
+        ro.filter_ctx.direction_name = d.name;
+        ro.filter_ctx.direction_intent = d.intent;
+        ro.filter_ctx.topic_hint = ro.scope_topic + (ro.focus_topic.empty() ? "" : " " + ro.focus_topic);
+        ro.filter_ctx.subject_anchors = feed_ctx.subject_anchors;
+        append_filter_anchor(ro.filter_ctx.subject_anchors, deep_core);
+        append_filter_anchor(ro.filter_ctx.subject_anchors, deep_core_en);
+        ro.filter_ctx.event_headline = plan.angle;
+        for (const auto& anchor : {deep_core, deep_core_en, event_en})
+            append_filter_anchor(ro.filter_ctx.event_anchors, anchor);
+        if (plan.entities.is_array()) {
+            for (const auto& entity : plan.entities) {
+                if (ro.filter_ctx.event_anchors.size() >= 10) break;
+                if (entity.is_string())
+                    append_filter_anchor(ro.filter_ctx.event_anchors, entity.get<std::string>());
+            }
+        }
+        ro.filter_ctx.hard_versions = extract_hard_versions(plan.angle, deep_core);
+        ro.filter_ctx.window_days = ro.verify_mode ? -1 : ro.freshness_days;
+        ro.filter_ctx.seen_urls = seen_urls;
 
         std::string rerr;
         auto rlog = [&](const std::string& line) { log(line); };
@@ -4625,6 +5982,7 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         if (!r.is_object()) {
             if (rerr == "已取消") {
                 store_.finish_direction_run(drun, "cancelled", "{}", "", "已取消");
+                set_direction_retry(store_, d, kDirectionRetrySeconds);
                 err = "已取消";
                 return json();
             }
@@ -4632,16 +5990,25 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         }
         if (stop_.load()) {
             store_.finish_direction_run(drun, "cancelled", "{}", "", "已取消");
+            set_direction_retry(store_, d, kDirectionRetrySeconds);
             err = "已取消";
             return json();
         }
 
         long long research_run_id = r.value("run_id", 0LL);
         store_.set_direction_run_research(drun, research_run_id);
+        json research_detail = r.value("stats", json::object());
+        if (research_detail.contains("filter_audit") && research_detail["filter_audit"].is_object()) {
+            const auto& audit = research_detail["filter_audit"];
+            research_detail["filter_audit_summary"] = {
+                {"stage_pass", audit.value("stage_pass", json::object())},
+                {"reason_counts", audit.value("reason_counts", json::object())}
+            };
+        }
         store_.add_trace(d.id, drun, 0, 0, "research",
                          "检索到 " + std::to_string(r.value("stats", json::object()).value("pages", 0)) +
                          " 篇来源，抽取 " + std::to_string(r.value("stats", json::object()).value("claims", 0)) + " 条事实",
-                         r.value("stats", json::object()).dump());
+                         research_detail.dump());
 
         auto claims = store_.claims_of_run(research_run_id);
         auto pages = store_.pages_of_run(research_run_id);
@@ -4652,6 +6019,8 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
             ResearchOptions ro2 = ro;
             ro2.seed_urls = json();
             ro2.seed_queries = plan.queries;
+            ro2.filter_ctx.window_days = ro2.verify_mode ? -1 : ro2.freshness_days;
+            ro2.filter_ctx.topic_hint = ro2.scope_topic + (ro2.focus_topic.empty() ? "" : " " + ro2.focus_topic);
             std::string rerr2;
             json r2 = research_.run(plan.angle, rerr2, rlog, &ro2);
             if (!r2.is_object()) {
@@ -4770,6 +6139,8 @@ json DirectionEngine::run(long long direction_id, const std::string& trigger, st
         return out;
     } catch (std::exception& ex) {
         err = std::string("方向探索异常：") + ex.what();
+        if (drun > 0) store_.finish_direction_run(drun, "failed", "{}", "", err);
+        set_direction_retry(store_, d, kDirectionRetrySeconds);
         log(err);
         return json();
     }
@@ -5063,7 +6434,7 @@ json DirectionEngine::followup_run(long long direction_id, const std::string& qu
             while (!key.empty() && key.back() == '/') key.pop_back();
             if (it.link.empty() || !starts_with(it.link, "http")) continue;
             if (known_keys.count(key) || !seed_urls.insert(key).second) continue;
-            if (!url_looks_article(it.link)) continue;
+            if (!url_looks_article_clean(it.link)) continue;
             if (title_low_value(d, it.title)) continue;
             int score = feed_item_score(d, it, keywords, qents, question);
             if (score < 10) continue;
@@ -5144,6 +6515,26 @@ json DirectionEngine::followup_run(long long direction_id, const std::string& qu
         });
         if (ro.verify_mode)
             log("追问时效：本轮在核实具体信息，旧资料可作核对材料（仍须命中问题）");
+        ro.has_filter_ctx = true;
+        ro.filter_ctx.mode = ro.verify_mode ? FilterMode::Verify : FilterMode::EventTrack;
+        ro.filter_ctx.direction_name = d.name;
+        ro.filter_ctx.direction_intent = d.intent;
+        ro.filter_ctx.topic_hint = scope + " " + focus;
+        for (const auto& subject : split_direction_subjects(d, keywords))
+            append_filter_anchor(ro.filter_ctx.subject_anchors, subject);
+        if (plan.entities.is_array()) {
+            for (const auto& entity : plan.entities) {
+                if (!entity.is_string()) continue;
+                append_filter_anchor(ro.filter_ctx.subject_anchors, entity.get<std::string>());
+                append_filter_anchor(ro.filter_ctx.event_anchors, entity.get<std::string>());
+            }
+        }
+        if (ro.filter_ctx.event_anchors.empty())
+            append_filter_anchor(ro.filter_ctx.event_anchors, d.name);
+        ro.filter_ctx.event_headline = question;
+        ro.filter_ctx.hard_versions = extract_hard_versions(question + " " + focus, d.name);
+        ro.filter_ctx.window_days = ro.verify_mode ? -1 : 30;
+        ro.filter_ctx.seen_urls.insert(known.begin(), known.end());
         ro.video_login = allow_video_login ? 1 : 0;
         ro.exclude_urls = json::array();
         for (auto& u : known)
@@ -5421,6 +6812,12 @@ void DirectionEngine::scheduler_loop() {
             long long now = now_epoch();
             for (auto& d : dirs) {
                 if (!d.enabled) continue;
+                json mem = parse_json_or(d.memory_json, json::object());
+                long long retry_at = 0;
+                if (mem.is_object() && mem.contains("retry_after_epoch") &&
+                    mem["retry_after_epoch"].is_number())
+                    retry_at = mem["retry_after_epoch"].get<long long>();
+                if (retry_at > now) continue;   // 上次失败，退避中
                 long long last = parse_feed_date(d.last_run_at);
                 long long cadence = (long long)std::max(1, d.cadence_hours) * 3600;
                 if (last > 0 && now - last < cadence) continue;

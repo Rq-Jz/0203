@@ -1,21 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light" data-ef-accent="yellow" data-ef-paper="neutral" data-ef-cut="standard" data-ef-ground="contours" data-ef-density="standard" data-ef-motion="calm">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#F4F4F2" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#EEF1F5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090B0F" media="(prefers-color-scheme: dark)">
 <title>潜窃 · 自主研究台</title>
-<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=3">
 <script>
 try {
   var savedTheme = localStorage.getItem('qianqie.theme');
   if (savedTheme === 'dark' || savedTheme === 'light') document.documentElement.dataset.theme = savedTheme;
 } catch (e) {}
 </script>
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=21">
 </head>
-<body class="ef">
+<body>
 
 <a class="skip-link" href="#story">跳到研究叙事</a>
 
@@ -23,6 +23,7 @@ try {
   <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
   <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
   <symbol id="i-external" viewBox="0 0 16 16"><path d="M6 3h7v7M13 3 6.5 9.5M11 9v4H3V5h4"/></symbol>
+  <symbol id="i-flow" viewBox="0 0 16 16"><path d="M3 2.8h3.2v3.2H3zM3 10h3.2v3.2H3zM9.8 10H13v3.2H9.8zM6.2 4.4h4.8v5.6"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 16 16"><path d="m5 6 3 3 3-3"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 7a5 5 0 1 0-.6 3.3M13 3v4H9"/></symbol>
   <symbol id="i-bell" viewBox="0 0 16 16"><path d="M4 11h8l-1-1.6V7a3 3 0 0 0-6 0v2.4L4 11ZM6.6 13.2a1.5 1.5 0 0 0 2.8 0"/></symbol>
@@ -31,31 +32,33 @@ try {
 
 <div id="app">
 
-  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
-
   <!-- ============================== 系统栏 ============================== -->
   <header id="systemBar">
     <div class="brand">
       <span class="brand-seal" aria-hidden="true">潜</span>
       <span class="brand-copy">
         <span class="brand-name">潜窃</span>
-        <span class="brand-sub">QIANQIE / RESEARCH CONSOLE</span>
+        <span class="brand-sub">自主研究台</span>
       </span>
     </div>
 
     <div class="sys-readouts">
       <div class="sys-item">
-        <span class="ef-eyebrow">Link</span>
+        <span class="ef-eyebrow">连接</span>
         <span id="systemLink" class="sys-value">连接中</span>
       </div>
       <div class="sys-item sys-model">
-        <span class="ef-eyebrow">Model</span>
+        <span class="ef-eyebrow">模型</span>
         <span id="systemModel" class="sys-value">—</span>
       </div>
       <div class="sys-item sys-time">
-        <span class="ef-eyebrow">Time</span>
+        <span class="ef-eyebrow">时间</span>
         <span id="systemClock" class="sys-value num">—</span>
       </div>
+      <a class="push-toggle" href="/flow.html" aria-label="打开研究流程" title="研究流程">
+        <svg class="icon" aria-hidden="true"><use href="#i-flow"></use></svg>
+        <span class="push-label">流程</span>
+      </a>
       <button type="button" class="push-toggle" id="pushToggle" aria-label="设置手机简讯" aria-haspopup="dialog">
         <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
         <span class="push-label">简讯</span>
@@ -66,32 +69,51 @@ try {
         <span class="push-label">登录态</span>
         <i class="push-dot" id="browserDot" aria-hidden="true" hidden></i>
       </button>
-      <button type="button" class="theme-toggle" id="themeToggle" aria-label="DARK，切换到深色主题" title="切换到深色主题">
-        <span class="theme-label">DARK</span>
+      <button type="button" class="theme-toggle" id="themeToggle" aria-label="深色，切换到深色主题" title="切换到深色主题">
+        <span class="theme-label">深色</span>
       </button>
     </div>
   </header>
 
-  <!-- ============================== 左栏：方向 ============================== -->
+  <!-- ============================== 顶部右侧命令栏 ============================== -->
+  <section id="commandBar" aria-label="快速新建方向">
+    <div class="command-label">
+      <span>新建方向</span>
+    </div>
+    <form id="commandForm" class="command-form" autocomplete="off">
+      <span class="command-caret" aria-hidden="true">›</span>
+      <label class="sr-only" for="commandInput">定义一个新的研究方向</label>
+      <input id="commandInput" type="text" maxlength="120"
+             placeholder="定义一个长期方向：游戏、AI 工具、芯片供应链……">
+      <span class="command-mode" aria-hidden="true">新建</span>
+      <button type="submit" class="ef-btn on-dark command-submit" id="commandSubmit">建立并探索</button>
+    </form>
+    <div class="command-hint">
+      <span class="command-kbd"><kbd>Ctrl</kbd><kbd>K</kbd></span>
+      <span id="commandStatus" class="command-status">本地优先</span>
+    </div>
+  </section>
+
+  <!-- ============================== 横向档案带：方向 ============================== -->
   <aside id="rail" aria-label="研究方向">
     <div class="rail-head">
       <div class="rail-title">
-        <span class="ef-eyebrow">// Directions</span>
+        <span class="ef-eyebrow">研究方向</span>
         <b class="num" id="directionCount">0</b>
       </div>
 
       <div class="rail-stats">
         <div class="rail-stat">
           <b class="num" id="railClueCount">0</b>
-          <span>线索 / CLUES</span>
+          <span>线索</span>
         </div>
         <div class="rail-stat">
           <b class="num" id="railDueCount">0</b>
-          <span>待探索 / DUE</span>
+          <span>待探索</span>
         </div>
         <div class="rail-stat">
           <b class="num" id="railRunCount">0</b>
-          <span>轮次 / RUNS</span>
+          <span>轮次</span>
         </div>
       </div>
 
@@ -120,7 +142,7 @@ try {
   <main id="stage">
     <header id="stageHead">
       <div class="head-eyebrow">
-        <span class="ef-eyebrow">// Direction</span>
+        <span class="ef-eyebrow">研究方向</span>
         <span class="ef-tag" id="directionNo">No.---</span>
         <span class="ef-state" id="directionState" hidden></span>
       </div>
@@ -129,7 +151,6 @@ try {
         <div class="head-copy">
           <h1 id="directionTitle">尚未选择方向</h1>
           <p id="directionIntent" class="direction-intent"></p>
-          <div class="ef-tri head-tri" aria-hidden="true"><i></i><i></i><i></i></div>
         </div>
         <div class="head-actions">
           <label class="select-wrap" id="runSelectWrap" hidden>
@@ -151,9 +172,9 @@ try {
     <div id="taskStrip" class="task-strip" hidden>
       <div class="task-progress" id="taskProgress" aria-hidden="true"><i></i></div>
       <div class="task-line">
-        <span class="ef-eyebrow">// Running</span>
+        <span class="ef-eyebrow">探索进度</span>
         <span id="taskText" class="task-text">正在探索</span>
-        <span id="taskStep" class="ef-field task-step">LOG 00</span>
+        <span id="taskStep" class="ef-field task-step">过程 00</span>
         <button type="button" class="task-toggle" id="taskToggle" aria-expanded="false">过程</button>
       </div>
       <span id="runAnnounce" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></span>
@@ -165,12 +186,12 @@ try {
 
         <div id="stageLoading" class="loading-state" role="status">
           <div class="ef-progress is-unknown" aria-hidden="true"><i></i></div>
-          <span class="ef-eyebrow">// Reading</span>
+          <span class="ef-eyebrow">正在读取</span>
           <span>正在读取方向记录…</span>
         </div>
 
         <div id="stageEmpty" class="empty-state" hidden>
-          <span class="ef-eyebrow">// No Records</span>
+          <span class="ef-eyebrow">研究档案</span>
           <h2 id="emptyTitle">还没有研究记录</h2>
           <p id="emptyText">先建立一个方向，潜窃会从最近的本地信息源开始读。</p>
         </div>
@@ -178,7 +199,7 @@ try {
         <div id="storyContent" hidden>
           <div class="angle-row">
             <div class="angle-meta">
-              <span class="ef-eyebrow">// Current Run</span>
+              <span class="ef-eyebrow">本轮研究</span>
               <span id="runState" class="ef-state is-alert" hidden></span>
             </div>
             <h2 id="angle" class="angle"></h2>
@@ -186,7 +207,7 @@ try {
           </div>
 
           <div class="narrative-head">
-            <span class="ef-eyebrow">// Narrative</span>
+            <span class="ef-eyebrow">研究叙事</span>
             <span class="narrative-rule" aria-hidden="true"></span>
           </div>
           <div id="narrative" class="narrative" aria-live="polite"></div>
@@ -194,7 +215,6 @@ try {
           <section id="gapsSection" class="section-block" hidden>
             <div class="section-head">
               <div class="section-copy">
-                <span class="ef-eyebrow">// Gaps</span>
                 <h3>没查到什么</h3>
                 <p class="section-note">事实底稿里缺的锚点。缺就写缺，不用猜测填满。</p>
               </div>
@@ -208,7 +228,6 @@ try {
           <section id="relationsSection" class="section-block">
             <div class="section-head">
               <div class="section-copy">
-                <span class="ef-eyebrow">// Relations</span>
                 <h3>关系脉络</h3>
                 <p class="section-note">同一轮里能对上号的线索会被串起来；点开看依据。</p>
               </div>
@@ -222,7 +241,6 @@ try {
           <section id="findingsSection" class="section-block">
             <div class="section-head">
               <div class="section-copy">
-                <span class="ef-eyebrow">// Findings</span>
                 <h3>线索簿</h3>
                 <p class="section-note">每条都带着原文依据。点开，右侧展开证据与追问。</p>
               </div>
@@ -241,7 +259,6 @@ try {
           <section id="leadsSection" class="section-block" hidden>
             <div class="section-head">
               <div class="section-copy">
-                <span class="ef-eyebrow">// Leads</span>
                 <h3>未核验摘要</h3>
                 <p class="section-note">读到了，但没抽出可核验事实的页面。它们只是线索，不是结论。</p>
               </div>
@@ -261,7 +278,6 @@ try {
   <aside id="evidence" aria-label="线索证据" tabindex="-1">
     <div class="evidence-head">
       <div class="evidence-title">
-        <span class="ef-eyebrow">// Evidence</span>
         <span class="evidence-kicker">证据台</span>
       </div>
       <button type="button" class="icon-btn cut evidence-close" id="evidenceClose" aria-label="关闭证据台">
@@ -272,7 +288,7 @@ try {
     <div id="evidenceScroll" class="evidence-scroll">
       <div id="evidenceBody" class="evidence-body">
         <div class="evidence-empty">
-          <span class="ef-eyebrow">// Standby</span>
+          <span class="ef-eyebrow">待查阅</span>
           <p>选中一条线索，查看它的原文依据、关系时间链和潜窃当时的判断过程。</p>
         </div>
       </div>
@@ -305,26 +321,6 @@ try {
     </form>
   </aside>
 
-  <!-- ============================== 底部命令栏 ============================== -->
-  <footer id="commandBar">
-    <div class="command-label">
-      <span class="ef-eyebrow">// New Direction</span>
-      <span>新建方向</span>
-    </div>
-    <form id="commandForm" class="command-form" autocomplete="off">
-      <span class="command-caret" aria-hidden="true">›</span>
-      <label class="sr-only" for="commandInput">定义一个新的研究方向</label>
-      <input id="commandInput" type="text" maxlength="120"
-             placeholder="定义一个长期方向：游戏、AI 工具、芯片供应链……">
-      <span class="command-mode" aria-hidden="true">NEW</span>
-      <button type="submit" class="ef-btn on-dark command-submit" id="commandSubmit">建立并探索</button>
-    </form>
-    <div class="command-hint">
-      <span class="command-kbd"><kbd>Ctrl</kbd><kbd>K</kbd> 聚焦</span>
-      <span id="commandStatus" class="command-status">本地优先</span>
-    </div>
-  </footer>
-
   <div id="drawerScrim" class="drawer-scrim" hidden></div>
 </div>
 
@@ -335,7 +331,6 @@ try {
   <form id="directionForm" method="dialog" autocomplete="off">
     <div class="modal-head">
       <div class="modal-title">
-        <span class="ef-eyebrow">// Direction</span>
         <h2 id="dialogTitle">新方向</h2>
       </div>
       <button type="button" class="icon-btn cut" data-close-dialog aria-label="关闭">
@@ -400,7 +395,6 @@ try {
   <form id="pushForm" method="dialog" autocomplete="off">
     <div class="modal-head">
       <div class="modal-title">
-        <span class="ef-eyebrow">// Briefing</span>
         <h2 id="pushDialogTitle">手机简讯</h2>
       </div>
       <button type="button" class="icon-btn cut" data-close-dialog aria-label="关闭">
@@ -470,7 +464,6 @@ try {
   <form id="browserForm" method="dialog" autocomplete="off">
     <div class="modal-head">
       <div class="modal-title">
-        <span class="ef-eyebrow">// Accounts</span>
         <h2 id="browserDialogTitle">视频登录态</h2>
       </div>
       <button type="button" class="icon-btn cut" data-close-dialog aria-label="关闭">
@@ -515,7 +508,6 @@ try {
   <form method="dialog">
     <div class="modal-head">
       <div class="modal-title">
-        <span class="ef-eyebrow">// Confirm</span>
         <h2 id="confirmDialogTitle">删除这个方向？</h2>
       </div>
     </div>
@@ -530,6 +522,6 @@ try {
   </form>
 </dialog>
 
-<script src="app.js?v=15"></script>
+<script src="app.js?v=17"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-# tests/e2e.ps1 - smoke test for a RUNNING qianqie server (ASCII only)
+﻿# tests/e2e.ps1 - smoke test for a RUNNING qianqie server (ASCII only)
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File tests\e2e.ps1
 $Base = 'http://127.0.0.1:8788'
 $fail = 0
@@ -31,7 +31,7 @@ function Post-Json([string]$path, [string]$body) {
     $out = Join-Path $env:TEMP ('qianqie-e2e-' + [guid]::NewGuid().ToString('N') + '.out')
     [IO.File]::WriteAllText($tmp, $body, (New-Object System.Text.UTF8Encoding($false)))
     try {
-        curl.exe -s --max-time 20 -X POST -H 'Content-Type: application/json' --data-binary "@$tmp" -o $out ($Base + $path) | Out-Null
+        curl.exe -s --max-time 20 -X POST -H 'X-QianQie: 1' -H 'Content-Type: application/json' --data-binary "@$tmp" -o $out ($Base + $path) | Out-Null
         if (-not (Test-Path -LiteralPath $out)) { return $null }
         $raw = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8)
         if ([string]::IsNullOrWhiteSpace($raw)) { return $null }

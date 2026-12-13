@@ -1286,9 +1286,11 @@ std::vector<VideoItem> bilibili_creator_videos(const std::string& mid, const std
         req["count"] = std::min(30, std::max(10, want));
         req["timeout"] = 35000;
         std::string berr;
+        bool browser_ok = false;
         json j = browser->call(req, 90000, berr);
         if (j.is_object() && j.value("ok", false) && j.contains("videos") &&
             j["videos"].is_array()) {
+            browser_ok = true;
             for (auto& r : j["videos"]) {
                 if (!r.is_object()) continue;
                 std::string url = json_str(r, "url");
@@ -1316,11 +1318,56 @@ std::vector<VideoItem> bilibili_creator_videos(const std::string& mid, const std
                 if ((int)out.size() >= want) break;
             }
         }
+        if (out.empty() && !query.empty() && browser_ok) {
+            req["query"] = "";
+            std::string retry_err;
+            json retry = browser->call(req, 90000, retry_err);
+            if (retry.is_object() && retry.value("ok", false) && retry.contains("videos") &&
+                retry["videos"].is_array()) {
+                j = std::move(retry);
+                berr.clear();
+                for (auto& r : j["videos"]) {
+                    if (!r.is_object()) continue;
+                    std::string url = json_str(r, "url");
+                    std::string title = clean_html_text(json_str(r, "title"));
+                    if (!is_bilibili_video_url(url) || title.empty()) continue;
+                    VideoItem v;
+                    v.platform = "bilibili";
+                    v.url = url;
+                    v.title = title;
+                    v.author = clean_html_text(json_str(r, "author"));
+                    if (v.author.empty()) v.author = name;
+                    v.author_id = json_str(r, "author_id");
+                    if (v.author_id.empty()) v.author_id = mid;
+                    v.views = parse_cn_count(json_str(r, "views_text"));
+                    v.pub_ts = json_num(r.value("pub_ts", json(0)));
+                    if (v.pub_ts > 0) v.published = fmt_time(v.pub_ts, "%Y-%m-%d");
+                    v.followers = followers;
+                    v.snippet = std::string("UP主：") + v.author + " 播放：" + fmt_count(v.views);
+                    if (!v.published.empty()) v.snippet += " 发布：" + v.published;
+                    v.weight = video_weight_score(v.followers, v.views, v.likes, v.comments,
+                                                  v.pub_ts, now_epoch());
+                    v.authority = video_authority(v.followers, false);
+                    v.authority_label = video_authority_label(v.authority);
+                    out.push_back(std::move(v));
+                    if ((int)out.size() >= want) break;
+                }
+            } else if (!retry_err.empty()) {
+                browser_ok = false;
+                berr = retry_err;
+            } else {
+                browser_ok = false;
+            }
+        }
         if (out.empty()) {
-            if (arc_err.empty()) arc_err = "B站空间与搜索接口都没有取到视频";
-            if (!berr.empty()) arc_err += "；浏览器兜底：" + berr;
-            else if (j.is_object() && j.contains("error") && j["error"].is_string())
-                arc_err += "；浏览器兜底：" + j["error"].get<std::string>();
+            if (browser_ok) {
+                arc_err = "已走浏览器兜底，该 UP 主近期无匹配投稿";
+            } else {
+                if (arc_err.empty()) arc_err = "B站空间与搜索接口都没有取到视频";
+                if (!berr.empty()) arc_err += "；浏览器兜底：" + berr;
+                else if (j.is_object() && j.contains("error") && j["error"].is_string())
+                    arc_err += "；浏览器兜底：" + j["error"].get<std::string>();
+            }
         }
     }
 

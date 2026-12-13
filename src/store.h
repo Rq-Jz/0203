@@ -280,6 +280,7 @@ public:
 
     // ---- findings ----
     long long add_finding(const FindingRow& f);
+    long long add_finding_with_evidence(const FindingRow& f, FindingEvidenceRow e);
     // 旧线索被本轮主轴页面再次印证时，把它从旁线升级为主轴。
     bool set_finding_lane(long long id, const std::string& lane);
     void reinforce_finding(long long id, long long run_id, const std::string& status,
@@ -317,9 +318,13 @@ public:
 
     // ---- usage ----
     // lane: "local" / "cloud"；每日云端额度只统计 cloud，避免本地用量挤掉云端。
-    void add_usage(const std::string& purpose, const std::string& model, int p, int c,
+    long long add_usage(const std::string& purpose, const std::string& model, int p, int c,
                    const std::string& lane = "");
-    void tokens_today(int& p, int& c, const std::string& lane = "");
+    bool tokens_today(int& p, int& c, const std::string& lane = "");
+
+    long long reserve_cloud_usage(const std::string& task, const std::string& model, int prompt,
+                                  long long prompt_limit, long long completion_limit, bool unlimited, int& completion);
+    bool settle_usage(long long id, int p, int c);
 
     // ---- stats ----
     int count_briefs_all();
@@ -334,6 +339,10 @@ public:
 private:
     sqlite3* db_ = nullptr;
     std::mutex mu_;
+    long long add_usage_locked(const std::string& purpose, const std::string& model, int p, int c, const std::string& lane);
+    bool tokens_today_locked(int& p, int& c, const std::string& lane);
+    long long add_finding_locked(const FindingRow& f);
+    bool add_finding_evidence_locked(const FindingEvidenceRow& e);
     bool exec(const char* sql);
     void init_schema();
 };

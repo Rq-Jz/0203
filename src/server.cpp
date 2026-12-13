@@ -1,5 +1,7 @@
 // src/server.cpp — 本地 HTTP API + 静态页面 + SSE 对话
 #include "server.h"
+#include "infra_client.h"
+#include "request_policy.h"
 #include "httplib.h"
 #include "json_out.h"
 #include "util.h"
@@ -35,49 +37,6 @@ static void send_json(httplib::Response& res, const json& j, int status = 200) {
 static json parse_body(const httplib::Request& req) {
     json j = json::parse(req.body, nullptr, false);
     return j.is_discarded() ? json::object() : j;
-}
-
-// 只接受真正的回环 Host：localhost、[::1] 或完整的 127.x.y.z 数字地址。
-// 不能用 starts_with("127.")，否则 127.evil.com 这类域名也能骗过检查。
-static bool is_loopback_host(const std::string& host) {
-    if (host == "localhost" || host == "[::1]") return true;
-    int octet = 0, digits = 0, value = 0;
-    for (char ch : host) {
-        if (ch >= '0' && ch <= '9') {
-            value = value * 10 + (ch - '0');
-            if (++digits > 3 || value > 255) return false;
-        } else if (ch == '.') {
-            if (digits == 0) return false;
-            if (octet == 0 && value != 127) return false;
-            ++octet;
-            if (octet > 3) return false;
-            digits = 0;
-            value = 0;
-        } else {
-            return false;
-        }
-    }
-    return digits > 0 && octet == 3;
-}
-
-static bool loopback_request(const httplib::Request& req) {
-    const std::string& a = req.remote_addr;
-    if (!(a == "127.0.0.1" || a == "::1" || starts_with(a, "127.") ||
-          starts_with(a, "::ffff:127."))) {
-        return false;
-    }
-    // 防 DNS rebinding：外部域名解析到 127.0.0.1 时，remote_addr 也是本机，
-    // 但 Host 会是攻击者的域名。只接受用回环名字打开的控制台。
-    std::string host = to_lower(trim(req.get_header_value("Host")));
-    if (!host.empty() && host.back() == '.') host.pop_back();
-    if (!host.empty() && host[0] == '[') {
-        size_t end = host.find(']');
-        if (end != std::string::npos) host = host.substr(0, end + 1);
-    } else {
-        size_t colon = host.find(':');
-        if (colon != std::string::npos) host = host.substr(0, colon);
-    }
-    return is_loopback_host(host);
 }
 
 // 推送设置只允许本机界面改：服务可能监听 0.0.0.0，局域网设备不能改 webhook。
@@ -191,6 +150,18 @@ static const char* kSysChat =
 static void wire_routes(httplib::Server& svr, Config& cfg, Store& store, ModelRouter& router,
                         Pipeline& pipe, ResearchEngine& research, DirectionEngine& direction) {
     svr.set_payload_max_length(8 * 1024 * 1024);
+    svr.set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+        if (!valid_request_target(req)) {
+            send_json(res, {{"error", "不支持此请求目标格式"}}, 403);
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        if (req.path.rfind("/api/", 0) == 0 &&
+            ((req.method == "GET" || req.method == "HEAD") ? !allow_api_read(req) : !allow_api_write(req))) {
+            send_json(res, {{"error", "此操作只允许本机界面执行，局域网访问为只读"}}, 403);
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
 
     // ---------- 基础 ----------
     svr.Get("/api/health", [&](const httplib::Request&, httplib::Response& res) {
@@ -210,9 +181,17 @@ static void wire_routes(httplib::Server& svr, Config& cfg, Store& store, ModelRo
         stats["unread"] = store.count_unread();
         auto srcs = store.list_sources();
         int en = 0;
-        for (auto& s : srcs) if (s.enabled) en++;
+        int unhealthy = 0;
+        for (auto& s : srcs) {
+            if (s.enabled) en++;
+            if (s.fail_streak >= 5) unhealthy++;
+        }
         stats["sources"] = (int)srcs.size();
         stats["sources_enabled"] = en;
+        stats["sources_unhealthy"] = unhealthy;
+        j["infra"] = {{"searxng_configured", !cfg.search.searxng_url.empty()},
+                      {"crawl4ai_configured", !cfg.crawler.crawl4ai_url.empty()},
+                      {"rsshub_configured", !cfg.crawler.rsshub_url.empty()}};
         int tp = 0, tc = 0;
         store.tokens_today(tp, tc);
         stats["tokens_today"] = { {"prompt", tp}, {"completion", tc} };
@@ -725,7 +704,11 @@ static void wire_routes(httplib::Server& svr, Config& cfg, Store& store, ModelRo
     svr.Post(R"(/api/directions/(\d+)/delete$)", [&](const httplib::Request& req, httplib::Response& res) {
         long long id = std::stoll(req.matches[1]);
         bool ok = store.delete_direction(id);
-        send_json(res, { {"ok", ok} });
+        if (!ok) {
+            send_json(res, {{"error", "删除方向失败，数据未作部分删除"}}, 500);
+            return;
+        }
+        send_json(res, {{"ok", true}});
     });
 
     svr.Post(R"(/api/directions/(\d+)/explore$)", [&](const httplib::Request& req, httplib::Response& res) {
@@ -1109,6 +1092,7 @@ static void wire_routes(httplib::Server& svr, Config& cfg, Store& store, ModelRo
             arr.push_back({
                 {"id", s.id}, {"name", s.name}, {"url", s.url}, {"category_hint", s.category_hint},
                 {"official", s.official}, {"enabled", s.enabled},
+                {"fail_streak", s.fail_streak}, {"healthy", s.fail_streak < 5},
                 {"fetch", s.fetch_mode}, {"wait", s.wait_selector},
                 {"last_fetch_at", s.last_fetch_at}, {"last_status", s.last_status}, {"last_error", s.last_error} });
         }
@@ -1128,7 +1112,7 @@ static void wire_routes(httplib::Server& svr, Config& cfg, Store& store, ModelRo
             send_json(res, { {"error", "名称和合法 URL 必填"} }, 400);
             return;
         }
-        if (is_private_url(s.url)) {
+        if (is_private_url(s.url) && !is_allowed_rsshub_url(s.url, cfg.crawler.rsshub_url)) {
             send_json(res, { {"error", "信息源不能指向内网、环回或保留地址"} }, 400);
             return;
         }

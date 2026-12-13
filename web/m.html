@@ -918,9 +918,9 @@ function apiGet(path){
 }
 function apiPost(path, body){
   if(state.demo) return demoApi(path, { method: 'POST' });
-  var init = { method: 'POST' };
+  var init = { method: 'POST', headers: { 'X-QianQie': '1' } };
   if(body !== undefined){
-    init.headers = { 'Content-Type': 'application/json' };
+    init.headers = { 'Content-Type': 'application/json', 'X-QianQie': '1' };
     init.body = JSON.stringify(body);
   }
   return fetch(path, init).then(function(res){
@@ -1319,7 +1319,7 @@ function closeChat(){ hideOverlay(el('chatOverlay')); }
 function mobileStream(message, onDelta, onLog){
   return fetch('api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-QianQie': '1' },
     body: JSON.stringify({ message: message })
   }).then(function(res){
     if(!res.ok || !res.body) throw new Error('对话请求失败：HTTP ' + res.status);

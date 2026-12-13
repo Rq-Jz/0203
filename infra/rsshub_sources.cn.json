@@ -1,0 +1,9 @@
+[
+  { "name": "米游社·原神公告", "url": "http://127.0.0.1:1200/mihoyo/bbs/official/2/1", "category_hint": "游戏", "official": true, "enabled": true },
+  { "name": "米游社·原神资讯", "url": "http://127.0.0.1:1200/mihoyo/bbs/official/2/3", "category_hint": "游戏", "official": true, "enabled": true },
+  { "name": "米游社·星穹铁道公告", "url": "http://127.0.0.1:1200/mihoyo/bbs/official/6/1", "category_hint": "游戏", "official": true, "enabled": true },
+  { "name": "米游社·绝区零资讯", "url": "http://127.0.0.1:1200/mihoyo/bbs/official/8/3", "category_hint": "游戏", "official": true, "enabled": true },
+  { "name": "36氪快讯", "url": "http://127.0.0.1:1200/36kr/newsflashes", "category_hint": "互联网·公司", "official": false, "enabled": true },
+  { "name": "机核新闻", "url": "http://127.0.0.1:1200/gcores/category/news", "category_hint": "游戏", "official": false, "enabled": true },
+  { "name": "B站 UP 动态示例（请替换 UP主UID 后启用）", "url": "http://127.0.0.1:1200/bilibili/user/dynamic/<UP主UID>", "category_hint": "游戏", "official": false, "enabled": false }
+]

@@ -37,7 +37,7 @@ if (-not (Test-Path -LiteralPath $sqliteObj) -or
 function Invoke-Test([string]$name, [string[]]$sources, [string[]]$libs = @()) {
     Write-Host "[c++ ] $name"
     $exe = "build/unit-tests/$name.exe"
-    & $gxx -std=c++17 -O2 -I third_party -I third_party/sqlite @sources -o $exe @libs
+    & $gxx -std=c++17 -O2 -static -D_WIN32_WINNT=0x0A00 -I third_party -I third_party/sqlite @sources -o $exe @libs
     if ($LASTEXITCODE -ne 0) { throw "$name 编译失败" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "$name 有失败用例" }
@@ -50,8 +50,9 @@ Invoke-Test 'followup_intent_test' @(
 
 Invoke-Test 'source_policy_test' @(
     'tests/source_policy_test.cpp',
-    'src/source_policy.cpp'
-)
+    'src/source_policy.cpp',
+    'src/util.cpp'
+) @('-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
 
 Invoke-Test 'video_source_test' @(
     'tests/video_source_test.cpp',
@@ -64,5 +65,59 @@ Invoke-Test 'video_source_test' @(
     'src/semantic.cpp',
     $sqliteObj
 ) @('-lwinhttp', '-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
+
+Invoke-Test 'llm_usage_test' @(
+    'tests/llm_usage_test.cpp',
+    'src/llm.cpp',
+    'src/util.cpp'
+) @('-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
+
+Invoke-Test 'logic_regression_test' @(
+    'tests/logic_regression_test.cpp',
+    'src/model_router.cpp',
+    'src/video_source.cpp',
+    'src/util.cpp',
+    'src/http_client.cpp',
+    'src/browser.cpp',
+    'src/store.cpp',
+    'src/source_policy.cpp',
+    'src/semantic.cpp',
+    $sqliteObj
+) @('-lwinhttp', '-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
+
+Invoke-Test 'search_quality_test' @(
+    'tests/search_quality_test.cpp',
+    'src/direction.cpp',
+    'src/research.cpp',
+    'src/infra_client.cpp',
+    'src/content_filter.cpp',
+    'src/notify.cpp',
+    'src/config.cpp',
+    'src/model_router.cpp',
+    'src/llm.cpp',
+    'src/video_source.cpp',
+    'src/util.cpp',
+    'src/http_client.cpp',
+    'src/browser.cpp',
+    'src/store.cpp',
+    'src/source_policy.cpp',
+    'src/semantic.cpp',
+    $sqliteObj
+) @('-lwinhttp', '-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
+
+Invoke-Test 'infra_client_test' @(
+    'tests/infra_client_test.cpp',
+    'src/infra_client.cpp',
+    'src/http_client.cpp',
+    'src/config.cpp',
+    'src/util.cpp'
+) @('-lwinhttp', '-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
+
+Invoke-Test 'content_filter_test' @(
+    'tests/content_filter_test.cpp',
+    'src/content_filter.cpp',
+    'src/source_policy.cpp',
+    'src/util.cpp'
+) @('-lws2_32', '-lbcrypt', '-lole32', '-lshell32')
 
 Write-Host '全部单元测试通过'

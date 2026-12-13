@@ -373,17 +373,27 @@ function unwrapBing(url) {
   return url;
 }
 
-function engineUrl(engine, query, count, lang) {
+function engineUrl(engine, query, count, lang, windowDays) {
   const q = encodeURIComponent(query);
+  const days = Number.isInteger(windowDays) && windowDays > 0 ? windowDays : 0;
   if (engine === 'baidu') return `https://www.baidu.com/s?wd=${q}&rn=${count}`;
-  if (engine === 'sogou') return `https://www.sogou.com/web?query=${q}`;
-  if (engine === 'sogou-news') return `https://news.sogou.com/news?query=${q}`;
-  if (engine === 'so') return `https://www.so.com/s?q=${q}`;
+  if (engine === 'sogou' || engine === 'sogou-news') {
+    const base = engine === 'sogou' ? `https://www.sogou.com/web?query=${q}`
+      : `https://news.sogou.com/news?query=${q}`;
+    const filter = days > 0 && days <= 7 ? '&tsn=2' : days > 0 && days <= 31 ? '&tsn=3' : days > 0 && days <= 365 ? '&tsn=4' : '';
+    return `${base}${filter}`;
+  }
+  if (engine === 'so') {
+    const filter = days > 0 && days <= 7 ? '&adv_t=w' : days > 0 && days <= 31 ? '&adv_t=m' : '';
+    return `https://www.so.com/s?q=${q}${filter}`;
+  }
   if (engine === 'bing-global' || (engine === 'bing' && lang === 'en')) {
     // ensearch=1 强制英文结果页；国内 IP 不加这个参数时 Bing 会把英文查询也解析成中文结果。
-    return `https://www.bing.com/search?q=${q}&count=${count}&mkt=en-US&setlang=en-US&cc=US&ensearch=1`;
+    const filter = days > 0 && days <= 7 ? '&filters=ex1%3a%22ez2%22' : days > 0 && days <= 31 ? '&filters=ex1%3a%22ez3%22' : '';
+    return `https://www.bing.com/search?q=${q}&count=${count}&mkt=en-US&setlang=en-US&cc=US&ensearch=1${filter}`;
   }
-  return `https://cn.bing.com/search?q=${q}&count=${count}&setlang=zh-Hans&cc=cn`;
+  const filter = days > 0 && days <= 7 ? '&filters=ex1%3a%22ez2%22' : days > 0 && days <= 31 ? '&filters=ex1%3a%22ez3%22' : '';
+  return `https://cn.bing.com/search?q=${q}&count=${count}&setlang=zh-Hans&cc=cn${filter}`;
 }
 
 // 搜狗/360 的结果链接大多经过自家跳转；跳转页是一小段 HTML/JS。
@@ -410,14 +420,17 @@ async function search(req) {
   const page = await ctx.newPage();
   const timeout = req.timeout || 30000;
   try {
-    const url = engineUrl(engine, req.query || '', count, req.lang);
+    const requestedWindow = Number.isInteger(req.window_days) ? req.window_days : 0;
+    let activeWindow = requestedWindow > 0 ? requestedWindow : 0;
+    let timeRelaxed = false;
+    const url = engineUrl(engine, req.query || '', count, req.lang, activeWindow);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
     const waitSel = engine === 'baidu' ? '#content_left'
                   : (engine === 'sogou' || engine === 'sogou-news' || engine === 'so') ? '#main'
                   : '#b_results';
     try { await page.waitForSelector(waitSel, { timeout: Math.min(timeout, 12000) }); } catch (e) {}
     await page.waitForTimeout(req.delay || 700);
-    const results = await page.evaluate((eng) => {
+    const extractResults = async () => page.evaluate((eng) => {
       const out = [];
       const seen = new Set();
       const push = (title, url, snippet) => {
@@ -459,6 +472,17 @@ async function search(req) {
       }
       return out;
     }, engine);
+    let results = await extractResults();
+    if (results.length === 0 && requestedWindow > 0 && requestedWindow <= 14) {
+      activeWindow = 30;
+      timeRelaxed = true;
+      await page.goto(engineUrl(engine, req.query || '', count, req.lang, activeWindow), {
+        waitUntil: 'domcontentloaded', timeout
+      });
+      try { await page.waitForSelector(waitSel, { timeout: Math.min(timeout, 12000) }); } catch (e) {}
+      await page.waitForTimeout(req.delay || 700);
+      results = await extractResults();
+    }
     for (const r of results) r.url = unwrapBing(r.url);
     if (engine === 'sogou' || engine === 'sogou-news' || engine === 'so') {
       // 并发解析跳转链接，最多 10 个一组，避免把搜索拖得太慢。
@@ -467,7 +491,7 @@ async function search(req) {
         await Promise.all(chunk.map(async (r) => { r.url = await resolveSearchLink(ctx, r.url); }));
       }
     }
-    return { ok: true, engine, query: req.query, results };
+    return { ok: true, engine, query: req.query, results, ...(timeRelaxed ? { time_relaxed: true } : {}) };
   } finally {
     await page.close().catch(() => {});
   }

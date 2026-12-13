@@ -7,6 +7,7 @@
 namespace qq {
 
 struct LlmUsage {
+    bool reported = false; // true only when the server supplied usage
     int prompt_tokens = 0;
     int completion_tokens = 0;
 };
@@ -15,6 +16,7 @@ class Llm {
 public:
     void configure(const std::string& base_url, const std::string& api_key, const std::string& model,
                    int timeout_sec, double temperature, int max_tokens = -1);
+    void limit_output(int tokens) { max_tokens_ = tokens; }
     bool ready() const { return !key_.empty(); }
     const std::string& model() const { return model_; }
 

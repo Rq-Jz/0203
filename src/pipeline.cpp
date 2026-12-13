@@ -8,6 +8,7 @@
 #include "json_out.h"
 #include "util.h"
 #include "http_client.h"
+#include "infra_client.h"
 #include "feed.h"
 #include <cstdarg>
 #include <cstdio>
@@ -77,7 +78,7 @@ Pipeline::~Pipeline() {
     if (refresh_thread_.joinable()) refresh_thread_.join();
 }
 
-void Pipeline::start_refresh() {
+void Pipeline::start_refresh(bool model_work) {
     bool expected = false;
     if (!running_.compare_exchange_strong(expected, true)) return;
     {
@@ -88,7 +89,7 @@ void Pipeline::start_refresh() {
     done_ = 0;
     total_ = 0;
     if (refresh_thread_.joinable()) refresh_thread_.join();   // 回收上一轮已结束的线程
-    refresh_thread_ = std::thread([this]() { refresh_worker(); });
+    refresh_thread_ = std::thread([this, model_work]() { refresh_worker(model_work); });
 }
 
 void Pipeline::run_refresh_blocking() {
@@ -104,7 +105,7 @@ void Pipeline::run_refresh_blocking() {
     }
     done_ = 0;
     total_ = 0;
-    refresh_worker();
+    refresh_worker(true);
 }
 
 void Pipeline::add_log(const std::string& m) {
@@ -132,7 +133,7 @@ json Pipeline::status_json() {
 }
 
 // ================= 一轮采集 =================
-void Pipeline::refresh_worker() {
+void Pipeline::refresh_worker(bool model_work) {
     try {
         add_log("开始一轮采集…");
         auto t0 = std::chrono::steady_clock::now();
@@ -143,6 +144,10 @@ void Pipeline::refresh_worker() {
         std::unordered_map<std::string, SourceDef> defmap;
         for (auto& d : defs) defmap[d.url] = d;
         auto srcs = store_.enabled_sources();
+        int refresh_round = 1;
+        try { refresh_round = std::stoi(store_.kv_get("refresh_round")) + 1; } catch (...) {}
+        if (refresh_round < 1) refresh_round = 1;
+        store_.kv_set("refresh_round", std::to_string(refresh_round));
         total_ = (int)srcs.size();
         done_ = 0;
         {
@@ -159,6 +164,11 @@ void Pipeline::refresh_worker() {
                     int i = idx.fetch_add(1);
                     if (i >= (int)srcs.size()) break;
                     const SourceDef& s = srcs[i];
+                    if (s.fail_streak >= 5 && refresh_round % 4 != 0) {
+                        add_log("跳过退避源：" + s.name + "（连续失败 " + std::to_string(s.fail_streak) + " 次）");
+                        done_++;
+                        continue;
+                    }
                     // 浏览器源：走常驻 Playwright 小工渲染 + AI 抽取
                     std::string fmode = "http";
                     {
@@ -180,7 +190,9 @@ void Pipeline::refresh_worker() {
                         done_++;
                         continue;
                     }
-                    HttpResponse r = http_get(s.url, cfg_.crawler.timeout_seconds, cfg_.crawler.user_agent);
+                    HttpResponse r = is_allowed_rsshub_url(s.url, cfg_.crawler.rsshub_url)
+                        ? http_get_local(s.url, cfg_.crawler.timeout_seconds, cfg_.crawler.user_agent, {}, cfg_.crawler.rsshub_url)
+                        : http_get(s.url, cfg_.crawler.timeout_seconds, cfg_.crawler.user_agent);
                     if (!r.ok()) {
                         std::string es = r.err.empty() ? ("HTTP " + std::to_string(r.status)) : r.err;
                         store_.update_source_fetch(s.id, "fail", es);
@@ -217,37 +229,42 @@ void Pipeline::refresh_worker() {
         add_log(sf("采集完成：%d 源成功 / %d 失败，新增条目 %d，耗时 %.1f 秒",
                    (int)ok_cnt, (int)fail_cnt, (int)new_cnt, secs));
 
-        // 2) 生成简讯
+        // 2) 生成简讯：只跟手动采集走。定时采集只负责给研究台补充条目，
+        // 旧资讯界面已隐藏，不能再让本地模型每小时自动总结一轮。
         int made = 0;
-        if (router_.ready("summarize")) {
-            {
-                std::lock_guard<std::mutex> lk(st_mu_);
-                phase_ = "生成简讯";
-            }
-            done_ = 0;
-            auto un = store_.unsummarized_items(cfg_.llm.max_summarize);
-            total_ = (int)un.size();
-            if (!un.empty()) {
-                add_log(sf("待生成简讯 %d 条（最多每轮 %d 条）…", (int)un.size(), cfg_.llm.max_summarize));
-                made = summarize_items(un);
-            } else {
-                add_log("没有新条目需要生成简讯");
-            }
+        if (!model_work) {
+            add_log("定时采集：只更新条目，跳过简讯 / 画像 / 日报生成");
         } else {
-            add_log("未配置 LLM api_key，跳过简讯生成");
-        }
+            if (router_.ready("summarize")) {
+                {
+                    std::lock_guard<std::mutex> lk(st_mu_);
+                    phase_ = "生成简讯";
+                }
+                done_ = 0;
+                auto un = store_.unsummarized_items(cfg_.llm.max_summarize);
+                total_ = (int)un.size();
+                if (!un.empty()) {
+                    add_log(sf("待生成简讯 %d 条（最多每轮 %d 条）…", (int)un.size(), cfg_.llm.max_summarize));
+                    made = summarize_items(un);
+                } else {
+                    add_log("没有新条目需要生成简讯");
+                }
+            } else {
+                add_log("未配置 LLM api_key，跳过简讯生成");
+            }
 
-        // 3) 偏好画像 & 自动日报
-        recompute_profile_and_maybe_blurb();
-        int hour = 0;
-        try { hour = std::stoi(now_str("%H")); } catch (...) {}
-        if (cfg_.digest.auto_daily && router_.ready("digest") && hour >= cfg_.digest.auto_hour) {
-            std::string today = now_str("%Y-%m-%d");
-            std::string b, c;
-            if (!store_.get_digest(today, b, c) && store_.count_today_new() >= 3) {
-                std::string err;
-                generate_digest(today, err);
-                add_log(err.empty() ? "已自动生成今日汇总" : ("今日汇总生成失败：" + err));
+            // 3) 偏好画像 & 自动日报
+            recompute_profile_and_maybe_blurb();
+            int hour = 0;
+            try { hour = std::stoi(now_str("%H")); } catch (...) {}
+            if (cfg_.digest.auto_daily && router_.ready("digest") && hour >= cfg_.digest.auto_hour) {
+                std::string today = now_str("%Y-%m-%d");
+                std::string b, c;
+                if (!store_.get_digest(today, b, c) && store_.count_today_new() >= 3) {
+                    std::string err;
+                    generate_digest(today, err);
+                    add_log(err.empty() ? "已自动生成今日汇总" : ("今日汇总生成失败：" + err));
+                }
             }
         }
 
@@ -319,13 +336,13 @@ int Pipeline::ingest_browser_source(const SourceDef& src, std::string& err) {
         err = "浏览器小工脚本缺失（tools/browser/browser_fetch.js）";
         return 0;
     }
-    if (is_private_url(src.url)) {
+    if (is_private_url(src.url) && !is_allowed_rsshub_url(src.url, cfg_.crawler.rsshub_url)) {
         err = "信息源地址指向内网，已拒绝";
         return 0;
     }
     std::string final_url;
     std::string text = browser_.fetch_text(src.url, src.wait_selector, err, &final_url);
-    if (!final_url.empty() && is_private_url(final_url)) {
+    if (!final_url.empty() && is_private_url(final_url) && !is_allowed_rsshub_url(final_url, cfg_.crawler.rsshub_url)) {
         err = "页面重定向到内网地址，已拒绝";
         return 0;
     }
@@ -785,7 +802,7 @@ void Pipeline::start_auto_thread() {
             long long now = now_epoch();
             if (now - last_run >= (long long)mins * 60 && !running_.load()) {
                 add_log(sf("自动采集触发（间隔 %d 分钟）", mins));
-                start_refresh();
+                start_refresh(false);   // 定时采集不跑模型
                 last_run = now;
             }
         }

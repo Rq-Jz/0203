@@ -1,0 +1,64 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - bing
+      - bing news
+      - baidu
+      - sogou
+      - 360search
+      - quark
+      - bilibili
+
+general:
+  debug: false
+  instance_name: "QianQie Local Search"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "zh-CN"
+  formats: [html, json]
+
+server:
+  secret_key: "qianqie-local-change-me-32bytes-secret-key"
+  limiter: false
+  image_proxy: false
+  # Container interface only; Docker publishes exclusively on host loopback.
+  bind_address: "0.0.0.0"
+  port: 8080
+
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 12.0
+  pool_connections: 64
+  pool_maxsize: 16
+
+engines:
+  - name: bing
+    disabled: false
+    timeout: 6.0
+    weight: 1.2
+  - name: bing news
+    disabled: false
+    timeout: 6.0
+    weight: 1.3
+  - name: baidu
+    disabled: false
+    timeout: 6.0
+    weight: 0.9
+  - name: sogou
+    disabled: false
+    timeout: 6.0
+    weight: 1.1
+  - name: 360search
+    disabled: false
+    timeout: 6.0
+    weight: 1.1
+  - name: quark
+    disabled: false
+    timeout: 6.0
+    weight: 0.9
+  - name: bilibili
+    disabled: false
+    timeout: 8.0
+    weight: 1.0

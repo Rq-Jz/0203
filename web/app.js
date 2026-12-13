@@ -154,7 +154,7 @@ function renderVideoEvidence(video) {
 
   if (video.transcript_text) {
     html += '<details class="ev-transcript">' +
-      '<summary><span class="ef-eyebrow">// Transcript</span>平台文稿与章节</summary>' +
+      '<summary>平台文稿与章节</summary>' +
       (video.transcript_note ? '<p class="ev-video-note">' +
         escapeHtml(String(video.transcript_note)) + '</p>' : '') +
       '<p class="ev-video-transcript">' + escapeHtml(String(video.transcript_text)) + '</p>' +
@@ -249,7 +249,7 @@ class ApiError extends Error {
 
 async function api(path, options = {}) {
   const opts = Object.assign({}, options);
-  opts.headers = Object.assign({ 'Accept': 'application/json' }, opts.headers || {});
+  opts.headers = Object.assign({ 'Accept': 'application/json', 'X-QianQie': '1' }, opts.headers || {});
   if (opts.body && !opts.headers['Content-Type']) {
     opts.headers['Content-Type'] = 'application/json';
   }
@@ -303,7 +303,7 @@ async function streamSSE(path, payload, onEvent, signal) {
   try {
     res = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream', 'X-QianQie': '1' },
       body: JSON.stringify(payload || {}),
       signal
     });
@@ -498,7 +498,7 @@ function applyTheme(theme) {
   const btn = $('#themeToggle');
   if (btn) {
     const label = btn.querySelector('.theme-label');
-    const visible = next === 'dark' ? 'LIGHT' : 'DARK';
+    const visible = next === 'dark' ? '浅色' : '深色';
     if (label) label.textContent = visible;
     // 按钮显示的是「点了会变成什么」，名字里带上可见文字，不再用 aria-pressed 表示状态。
     btn.removeAttribute('aria-pressed');
@@ -506,7 +506,7 @@ function applyTheme(theme) {
     btn.title = next === 'dark' ? '切换到浅色主题' : '切换到深色主题';
   }
   const metas = document.querySelectorAll('meta[name="theme-color"]');
-  metas.forEach(meta => meta.setAttribute('content', next === 'dark' ? '#191919' : '#F4F4F2'));
+  metas.forEach(meta => meta.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()));
 }
 
 async function loadDirections() {
@@ -1369,19 +1369,19 @@ function renderEvidence() {
   if (state.evidenceLoading) {
     body.innerHTML = '<div class="evidence-empty">' +
       '<div class="ef-progress is-unknown" aria-hidden="true"><i></i></div>' +
-      '<p><span class="ef-eyebrow">// Reading</span><br>正在读取原文依据…</p></div>';
+      '<p><span class="ef-eyebrow">正在读取</span><br>正在读取原文依据…</p></div>';
     return;
   }
   if (state.evidenceError) {
     body.innerHTML = '<div class="evidence-empty">' +
-      '<span class="ef-eyebrow">// Error</span>' +
+      '<span class="ef-eyebrow">读取失败</span>' +
       '<p>' + escapeHtml(state.evidenceError) + '</p>' +
       '<button type="button" class="ef-btn small" data-retry-evidence>重试</button></div>';
     return;
   }
   if (!state.evidence) {
     body.innerHTML = '<div class="evidence-empty">' +
-      '<span class="ef-eyebrow">// Standby</span>' +
+      '<span class="ef-eyebrow">待查阅</span>' +
       '<p>选中一条线索，查看它的原文依据、关系时间链和潜窃当时的判断过程。</p></div>';
     return;
   }
@@ -1415,7 +1415,7 @@ function renderEvidence() {
   if (f.provenance === '潜窃推断') pills[0] = '<span class="ev-pill model">潜窃推断</span>';
 
   let html = '<div class="ev-top">' +
-    '<span class="ef-eyebrow">// Finding</span>' +
+    '<span class="ef-eyebrow">线索档案</span>' +
     '<span class="ev-id">F' + Number(f.id || state.selectedFindingId) + '</span>' +
     pills.join('') +
   '</div>' +
@@ -1425,7 +1425,7 @@ function renderEvidence() {
     (f.first_seen_at ? '<span>首次记录 ' + escapeHtml(dateTimeStamp(f.first_seen_at)) + '</span>' : '') +
   '</div>';
 
-  html += '<div class="ev-block"><h3><span class="ef-eyebrow">// Evidence</span>原文依据</h3>';
+  html += '<div class="ev-block"><h3>原文依据</h3>';
   if (!evs.length) {
     html += '<p class="evidence-empty">没有留下原文引文。这条线索可能来自旧版本数据。</p>';
   } else {
@@ -1464,7 +1464,7 @@ function renderEvidence() {
   html += '</div>';
 
   if (rels.length) {
-    html += '<div class="ev-block"><h3><span class="ef-eyebrow">// Relations</span>和谁有关</h3><div class="ev-relations">';
+    html += '<div class="ev-block"><h3>和谁有关</h3><div class="ev-relations">';
     rels.forEach(rel => {
       const other = rel.other || {};
       const quotes = Array.isArray(rel.evidence) ? rel.evidence : [];
@@ -1487,7 +1487,7 @@ function renderEvidence() {
   }
 
   if (timeline.length) {
-    html += '<div class="ev-block"><h3><span class="ef-eyebrow">// Timeline</span>时间链</h3><div class="timeline">';
+    html += '<div class="ev-block"><h3>时间链</h3><div class="timeline">';
     timeline.slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
       .forEach(item => {
         html += '<div class="tl-item">' +
@@ -1500,7 +1500,7 @@ function renderEvidence() {
 
   if (traces.length) {
     html += '<div class="ev-block"><details class="trace-details">' +
-      '<summary><span><span class="ef-eyebrow">// Trace</span> 计算轨迹（' +
+      '<summary><span> 计算轨迹（' +
         traces.length + ' 步）</span></summary><div class="trace-list">';
     traces.slice(0, 14).forEach(t => {
       const stepLabels = {

@@ -86,7 +86,7 @@
     "base_slots": 4,
     "max_slots": 5,
     "min_weight": 1.5,
-    "max_age_days": 365,
+    "max_age_days": 30,
     "cache_hours": 12,
     "comments": true,
     "comment_limit": 20,
